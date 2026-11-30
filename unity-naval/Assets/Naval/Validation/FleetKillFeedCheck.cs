@@ -28,6 +28,7 @@ namespace Galleon
         IEnumerator RunKillFeed()
         {
             yield return null;
+            yield return CheckIndividualBattleScores();
             type = ShipType.Sloop;
             game.SelectShip(type);
             game.StartVoyage();
@@ -36,20 +37,24 @@ namespace Galleon
             using (new AcceptanceCompanyFixture(Ship, game.Navy))
             {
                 yield return new WaitForEndOfFrame();
+                Require(game.Scoreboard.Count == 12 && game.Scoreboard.All(r => r.Kills == 0 && r.Deaths == 0 && r.Points == 0),
+                    "fresh 1v1 sloop rosters start from zero for all twelve participants");
                 Require(KillFeedPanel && ShownKills() == 0 && KillFeedPanel.childCount == 5,
                     "voyage starts with five available kill-feed rows and no visible record");
                 CheckKillFeedPosition();
 
                 var allies = Ship.Company.Mates.Where(m => m.Duty == CrewDuty.Gunner).ToArray();
-                var enemies = game.Navy.Company.Mates.Where(m => m.Duty == CrewDuty.Gunner).ToArray();
+                var enemies = game.Navy.Company.Mates;
                 var friendlyGunner = allies[0];
-                var hostileGunner = enemies[0];
+                var hostileGunner = enemies.First(m => m.Duty == CrewDuty.Gunner);
                 var environment = game.Navy.Company.Mates.First(m => m.Duty == CrewDuty.DamageControl);
                 environment.TakeDamage(100);
                 yield return new WaitForEndOfFrame();
-                Require(environment.Health == 0 && ShownKills() == 0, "environmental death produced no kill record");
+                Require(environment.Health == 0 && environment.Score.Deaths == 1 && environment.Score.Points == 0 && ShownKills() == 0,
+                    "an environmental death increases the personal death count once without kill points");
 
-                var hostileVictims = enemies.Skip(1).Take(4).ToArray();
+                var hostileVictims = enemies.Where(m => m != hostileGunner && m.Health > 0).Take(4).ToArray();
+                Require(hostileVictims.Length == 4, "four living navy crew available while the return gunner stays at his post");
                 yield return KillFeedCannon(Ship, friendlyGunner, hostileVictims, new Vector3(-20f, 10f, 4f));
                 Require(ShownKills() == 4, "four real crew deaths from one broadside projectile produced four records");
                 for (int i = 0; i < 4; i++)
@@ -123,6 +128,7 @@ namespace Galleon
 
         IEnumerator CheckPistolKillFeed()
         {
+            yield return OpenDuelSetup();
             var training = game.Menu.CombatButton;
             yield return HoldKeys(2);
             Require(game.IsInMenu && training.isActiveAndEnabled && training.IsInteractable(),

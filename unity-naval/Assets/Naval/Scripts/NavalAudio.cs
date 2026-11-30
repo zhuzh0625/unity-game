@@ -3,16 +3,16 @@ using UnityEngine;
 
 namespace Galleon
 {
-    internal enum NavalSound { Cannon, HullHit, Collision, Pistol, Cutlass, Medicine, Repair, Splash }
+    internal enum NavalSound { Cannon, HullHit, Collision, Pistol, Cutlass, Medicine, Repair, Splash, HookImpact, EnemySunk, FriendlySunk }
     internal enum SailorLine { Attack, Hit, Kill, Miss, Death }
 
     internal sealed class NavalAudio : MonoBehaviour
     {
         const string ResourceFolder = "NavalAudio/";
         const int VoiceCount = CrewDamageTarget.VoiceCount;
-        const int VoiceChanceDenominator = 3;
+        const int VoiceChanceDenominator = 5;
         const int InitialChannelCount = 24;
-        enum Use { Effect, Action, Voice }
+        enum Use { Effect, Action, Voice, ShipSignal }
 
         readonly struct EffectSettings
         {
@@ -39,7 +39,10 @@ namespace Galleon
             new("07-cutlass-swing", .70f, 5, 34, 110),
             new("08-drink-medicine", .66f, 5, 24, 105),
             new("09-hull-repair", .56f, 5, 43, 115),
-            new("10-cannon-splash", .60f, 7, 85, 115)
+            new("10-cannon-splash", .60f, 7, 85, 115),
+            new("Events/01-hook-impact", .83f, 12, 100, 78),
+            new("Events/02-enemy-ship-sunk", .82f, 1, 1, 48),
+            new("Events/03-friendly-ship-sunk", .82f, 1, 1, 48)
         };
         static readonly string[] VoiceFiles = { "attack", "hit", "kill", "miss", "death" };
 
@@ -51,6 +54,7 @@ namespace Galleon
             internal NavalSound Sound;
             internal SailorLine Line;
             internal float Started;
+            internal float Gain;
         }
 
         static NavalAudio current;
@@ -59,8 +63,10 @@ namespace Galleon
         readonly AudioClip[,] voices = new AudioClip[VoiceFiles.Length, VoiceCount];
         readonly System.Random gullTiming = new();
         System.Random voiceRolls = new();
-        AudioSource sea, gulls;
+        AudioSource sea, gulls, music;
+        AudioClip menuMusic, victoryMusic, defeatMusic;
         NavalShip listeningShip;
+        List<NavalShip> voyageShips;
         bool paused;
         float nextGulls;
 
@@ -70,12 +76,17 @@ namespace Galleon
             sea = CreateSource("Sea", false);
             sea.clip = Load("01-sea-loop");
             sea.loop = true;
-            sea.volume = .32f;
             sea.priority = 64;
             gulls = CreateSource("Sea birds", false);
             gulls.clip = Load("02-seagulls");
-            gulls.volume = .39f;
             gulls.priority = 120;
+            music = CreateSource("Music", false);
+            music.priority = 40;
+            menuMusic = Load("Music/01-menu");
+            victoryMusic = Load("Music/02-victory");
+            defeatMusic = Load("Music/03-defeat");
+            NavalSettings.VolumeChanged += ApplyVolume;
+            ApplyVolume();
             for (int i = 0; i < Effects.Length; i++)
                 effects[i] = Load(Effects[i].File);
             for (int line = 0; line < VoiceFiles.Length; line++)
@@ -89,6 +100,17 @@ namespace Galleon
             var channel = new Channel { Source = CreateSource($"Ship sound {channels.Count + 1}", true) };
             channels.Add(channel);
             return channel;
+        }
+
+        void ApplyVolume()
+        {
+            float effects = NavalSettings.EffectsPercent / 100f;
+            float voices = NavalSettings.VoicesPercent / 100f;
+            sea.volume = .32f * effects;
+            gulls.volume = .39f * effects;
+            music.volume = .62f * effects;
+            foreach (var channel in channels)
+                channel.Source.volume = channel.Gain * (channel.Use == Use.Voice ? voices : effects);
         }
 
         AudioSource CreateSource(string label, bool spatial)
@@ -106,30 +128,64 @@ namespace Galleon
         {
             var clip = Resources.Load<AudioClip>(ResourceFolder + file);
             if (!clip) Debug.LogError($"Missing naval audio clip: {file}");
-            else if (clip.loadState == AudioDataLoadState.Unloaded) clip.LoadAudioData();
+            else if (clip.loadType != AudioClipLoadType.Streaming && clip.loadState == AudioDataLoadState.Unloaded)
+                clip.LoadAudioData();
             return clip;
         }
 
-        internal void BeginVoyage(NavalShip homeShip)
+        void PlayMusic(AudioClip clip, bool loop, float delay = 0f)
+        {
+            if (!clip) return;
+            music.clip = clip;
+            music.loop = loop;
+            if (delay > 0f) music.PlayDelayed(delay);
+            else music.Play();
+        }
+
+        internal void ShowMenu() => PlayMusic(menuMusic, true);
+
+        internal void BeginVoyage(NavalShip homeShip, List<NavalShip> ships)
         {
             listeningShip = homeShip;
+            voyageShips = ships;
             paused = false;
             nextGulls = 3f;
             if (sea.clip) sea.Play();
         }
 
-        internal void EndVoyage()
+        internal void EndVoyage() => StopVoyage(false);
+
+        internal void PlayOutcome(bool won, bool draw)
+        {
+            if (paused) SetPaused(false);
+            float remainingSignal = StopVoyage(true);
+            if (!draw) PlayMusic(won ? victoryMusic : defeatMusic, false, remainingSignal);
+        }
+
+        float StopVoyage(bool finishShipSignals)
         {
             listeningShip = null;
+            voyageShips = null;
             paused = false;
+            music.Stop();
+            music.clip = null;
             sea.Stop();
             gulls.Stop();
+            float remaining = 0f;
             foreach (var channel in channels)
             {
+                // The sinking event can end the match in the same frame. Let its short cue land first.
+                if (finishShipSignals && channel.Use == Use.ShipSignal && channel.Source.isPlaying)
+                {
+                    var clip = channel.Source.clip;
+                    remaining = Mathf.Max(remaining, (clip.samples - channel.Source.timeSamples) / (float)clip.frequency);
+                    continue;
+                }
                 channel.Source.Stop();
                 channel.Source.clip = null;
                 channel.Speaker = null;
             }
+            return remaining;
         }
 
         internal void SetPaused(bool value)
@@ -163,20 +219,31 @@ namespace Galleon
 
         static bool CanPlay => current && current.listeningShip && !current.paused;
 
+        internal static bool IsOtherFriendly(NavalShip vessel) => vessel && vessel.IsFleetShip && current &&
+            current.listeningShip && vessel != current.listeningShip && vessel.IsPirate == current.listeningShip.IsPirate;
+
         internal static void Effect(NavalSound sound, Vector3 at, NavalShip emitter, NavalShip other = null)
         {
-            if (CanPlay && (current.listeningShip == emitter || current.listeningShip == other))
-                current.PlayEffect(sound, at, null);
+            if (CanPlay && (current.listeningShip == emitter || current.listeningShip == other) &&
+                !IsOtherFriendly(emitter) && !IsOtherFriendly(other))
+                current.PlayEffect(sound, at);
         }
 
-        void PlayEffect(NavalSound sound, Vector3 at, CrewDamageTarget actor)
+        internal static void ShipSunk(NavalShip ship)
+        {
+            if (!CanPlay || !ship || !current.voyageShips.Contains(ship)) return;
+            var sound = ship.IsPirate == current.listeningShip.IsPirate ? NavalSound.FriendlySunk : NavalSound.EnemySunk;
+            current.PlayEffect(sound, ship.transform.position, Use.ShipSignal);
+        }
+
+        void PlayEffect(NavalSound sound, Vector3 at, Use use = Use.Effect, CrewDamageTarget actor = null)
         {
             var settings = Effects[(int)sound];
             var clip = effects[(int)sound];
             if (!clip) return;
             // A broadside can overlap incoming hull impacts. Let each ordinary effect finish.
             var channel = IdleChannel() ?? AddChannel();
-            channel.Use = actor ? Use.Action : Use.Effect;
+            channel.Use = use;
             channel.Sound = sound;
             channel.Speaker = actor;
             Play(channel, clip, at, settings.Gain, settings.Near, settings.Far, settings.Priority);
@@ -195,7 +262,7 @@ namespace Galleon
                     channel.Speaker = null;
                 }
             }
-            if (active) current.PlayEffect(sound, actor.transform.position, actor);
+            if (active) current.PlayEffect(sound, actor.transform.position, Use.Action, actor);
         }
 
         internal static void Voice(CrewDamageTarget speaker, SailorLine line)
@@ -259,10 +326,12 @@ namespace Galleon
         {
             var source = channel.Source;
             source.Stop();
+            source.spatialBlend = channel.Use == Use.ShipSignal ? 0f : 1f;
             source.transform.position = at;
             source.minDistance = near;
             source.maxDistance = far;
-            source.volume = gain;
+            channel.Gain = gain;
+            source.volume = gain * (channel.Use == Use.Voice ? NavalSettings.VoicesPercent : NavalSettings.EffectsPercent) / 100f;
             source.priority = priority;
             source.clip = clip;
             channel.Started = Time.time;
@@ -271,6 +340,7 @@ namespace Galleon
 
         void OnDestroy()
         {
+            NavalSettings.VolumeChanged -= ApplyVolume;
             if (current == this) current = null;
         }
     }

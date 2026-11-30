@@ -178,6 +178,23 @@ namespace Galleon
             return distance;
         }
 
+        // Resolve a hull hit or a sailor standing beside a fitting onto the baked walkable deck.
+        internal Vector3 ClosestFoot(Vector3 wanted, bool weatherDeck = false)
+        {
+            float best = float.PositiveInfinity;
+            Vector3 result = ship.Definition.Data.spawn.position;
+            foreach (var node in nodes)
+            {
+                if (node.neighbours.Count < 2 ||
+                    (weatherDeck && node.foot.y < ship.Definition.Data.mainDeck - .15f)) continue;
+                float distance = (node.foot - wanted).sqrMagnitude;
+                if (distance >= best) continue;
+                result = node.foot;
+                best = distance;
+            }
+            return result;
+        }
+
         internal Vector3 Spawn(int slot, CrewDuty duty)
         {
             if (duty == CrewDuty.Captain && CrewStationFit.TryGetPose(ship, CrewPlayer.Role.Helm, -1, ship.Rig.Helm,

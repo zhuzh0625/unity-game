@@ -1,6 +1,6 @@
-"""Export Small_Sloop_R06.blend into the fleet used by the single-player game.
+"""Export Small_Sloop_R07.blend into the fleet used by the single-player game.
 
-blender -b Small_Sloop_R06.blend --python-exit-code 1 -P Tools/export_sloop.py -- <Unity project root>
+blender -b Small_Sloop_R07.blend --python-exit-code 1 -P Tools/export_sloop.py -- <Unity project root>
 """
 import json
 import sys
@@ -15,10 +15,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fleet_mesh import ShipMesh, boarding_ladder, ladder_name, source_identity
 
 source = Path(bpy.data.filepath)
-assert source.name == "Small_Sloop_R06.blend" and bpy.app.background
+assert source.name == "Small_Sloop_R07.blend" and bpy.app.background
 design = source.parents[1]
 sys.path.insert(0, str(design))
 from ship_drawing import Ship
+from fleet_swivel import export_swivels
 
 spec = json.loads((design / "drawings/R03/model-spec.json").read_text(encoding="utf8"))
 shape = Ship(spec)
@@ -29,7 +30,7 @@ cabin_aft, cabin_fore, cabin_half = 6.36, 10.74, 1.42
 out = Path(sys.argv[sys.argv.index("--") + 1]) / "Assets/Naval/Resources/Fleet/Sloop"
 out.mkdir(parents=True, exist_ok=True)
 scene = bpy.data.scenes["01 全船"]
-assert scene["模型修订"] == "R06"
+assert scene["模型修订"] == "R07"
 bpy.context.window.scene = scene
 bpy.context.view_layer.update()
 baseline = -spec["keel_lower_z_midship"]
@@ -97,7 +98,8 @@ def flag_variants(flag):
 def export_visuals():
     for obj in list(scene.objects):
         name = obj.name
-        if obj.type not in ("MESH", "CURVE") or obj.hide_render or name == "摄影地面":
+        if (obj.type not in ("MESH", "CURVE") or obj.hide_render or name == "摄影地面" or
+                obj.get("role", "").startswith("swivel_")):
             continue
         if name == "燕尾短旗":
             flag_variants(obj)
@@ -409,6 +411,8 @@ data.update(source_identity(source))
 export_visuals()
 export_collision()
 export_companionway()
+data["swivelGuns"] = export_swivels(scene, ship, position, direction)
+assert len(data["swivelGuns"]) == 2
 ship.write(out / "Model.r13mesh")
 (out / "Rig.json").write_text(json.dumps(data, separators=(",", ":")), encoding="utf8")
-print("R06 sloop exported", out, len(data["guns"]), "guns,", len(data["inside"]), "breach pairs")
+print("R07 sloop exported", out, len(data["guns"]), "guns,", len(data["inside"]), "breach pairs")

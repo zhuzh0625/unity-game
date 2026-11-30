@@ -1,4 +1,4 @@
-"""Run Blender -b Medium_Brigantine_R06.blend --python-exit-code 1 -P Tools/export_brigantine.py -- <Unity project>."""
+"""Run Blender -b Medium_Brigantine_R08.blend --python-exit-code 1 -P Tools/export_brigantine.py -- <Unity project>."""
 from collections import Counter
 import json
 import sys
@@ -11,23 +11,25 @@ from mathutils import Vector
 
 sys.dont_write_bytecode = True
 source = Path(bpy.data.filepath)
-assert source.name == "Medium_Brigantine_R06.blend" and bpy.app.background
+assert source.name == "Medium_Brigantine_R08.blend" and bpy.app.background
 sys.path[:0] = [str(Path(__file__).parent), str(source.parents[1])]
 from fleet_mesh import ShipMesh, boarding_ladder, ladder_name, source_identity
+from fleet_swivel import export_swivels
 from layout_r03 import SternLayout
 from model_hull import end_x, width
 
 out = Path(sys.argv[sys.argv.index("--") + 1]) / "Assets/Naval/Resources/Fleet/Brigantine"
 out.mkdir(parents=True, exist_ok=True)
 scene = bpy.data.scenes["01 全船"]
-assert scene["模型修订"] == "R06"
+assert scene["模型修订"] == "R08"
 bpy.context.window.scene = scene
 bpy.context.view_layer.update()
 design = SternLayout()
 spec = design.s
 base = -min(row[3] for row in spec["stations"]) + .10  # underside of keel timber
 ship = ShipMesh((0, base, 0))
-objects = [o for o in scene.objects if o.type in {"MESH", "CURVE"} and o.name != "展示地面" and not o.hide_render]
+objects = [o for o in scene.objects if o.type in {"MESH", "CURVE"} and o.name != "展示地面"
+           and not o.hide_render and not o.get("role", "").startswith("swivel_")]
 origin = (0., 0., 0.)
 
 
@@ -321,8 +323,10 @@ caps = {obj["side"]: obj for obj in objects if obj.get("role") == "bulwark_cap"}
 data["boardingLadders"] = [boarding_ladder(obj, caps[obj["side"]], lambda x, y: spec["decks"]["upper"], base)
                            for obj in objects if obj.get("role") == "boarding_ladder"]
 assert len(data["boardingLadders"]) == 4
+data["swivelGuns"] = export_swivels(scene, ship, unity, direction)
+assert len(data["swivelGuns"]) == 4
 assert len(data["widths"])==62*51 and set(("Wheel","PumpLever0","FlagsPirate","FlagsBritish"))<=ship.groups.keys()
 ship.write(out/"Model.r13mesh")
 (out/"Rig.json").write_text(json.dumps(data,ensure_ascii=False,separators=(",",":")),encoding="utf-8")
-print(f"Brigantine R06: {len(objects)} source objects, {len(ship.groups)} groups, {len(guns)} guns, "
+print(f"Brigantine R08: {len(objects)} fixed source objects, {len(ship.groups)} groups, {len(guns)} guns, "
       f"{len(inside)} paired raycast breaches, stair heights {base:.2f}/{base+2.5:.2f}/{max_height:.2f} m.")

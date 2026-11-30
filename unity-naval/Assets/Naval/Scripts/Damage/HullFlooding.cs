@@ -25,6 +25,7 @@ namespace Galleon
         }
 
         private GalleonRig rig;
+        private NavalShip ship;
         private Transform hull;
         private Leak[] leaks;
         private readonly List<(float distanceSquared, int index)> nearby = new();
@@ -40,6 +41,7 @@ namespace Galleon
         public float WaterHeight { get; private set; }
         public float WaterLevel01 => Mathf.InverseLerp(DryHeight, SinkingHeight, WaterHeight);
         public bool IsSunk => WaterHeight >= SinkingHeight;
+        internal bool SunkByBoarding { get; private set; }
         public event System.Action Sunk;
         public bool WaterVisible => water != null && water.Visible;
         public int ActiveDecals { get; private set; }
@@ -51,6 +53,7 @@ namespace Galleon
 
             ReleaseVisuals();
             rig = source;
+            ship = GetComponent<NavalShip>();
             hull = source.transform;
             leaks = new Leak[Mathf.Min(rig.LeakInside.Length, rig.LeakOutside.Length)];
             for (int i = 0; i < leaks.Length; i++)
@@ -59,6 +62,7 @@ namespace Galleon
             ActiveLeaks = 0;
             ActiveDecals = 0;
             WaterHeight = DryHeight;
+            SunkByBoarding = false;
             insideSurface = new HullDecalSurface(hull, rig.InnerPlanking);
             outsideSurface = new HullDecalSurface(hull, rig.OuterPlanking);
 
@@ -78,7 +82,7 @@ namespace Galleon
 
         public bool Hit(Vector3 worldPoint, Vector3 worldNormal)
         {
-            if (IsSunk || leaks == null || leaks.Length == 0 || worldNormal.sqrMagnitude < 0.001f)
+            if (IsSunk || (ship && ship.IsBoarding) || leaks == null || leaks.Length == 0 || worldNormal.sqrMagnitude < 0.001f)
                 return false;
 
             Vector3 point = hull.InverseTransformPoint(worldPoint);
@@ -106,13 +110,28 @@ namespace Galleon
 
         public void StartDrill()
         {
-            if (leaks == null || leaks.Length < 2 || ActiveLeaks != 0 || WaterLevel01 > 0f)
+            if (leaks == null || leaks.Length < 2 || ActiveLeaks != 0 || WaterLevel01 > 0f || (ship && ship.IsBoarding))
                 return;
 
             Physics.SyncTransforms();
             if (CanUseSite(0)) TryOpenAtMarker(0);
             int last = leaks.Length - 1;
             if (CanUseSite(last)) TryOpenAtMarker(last);
+        }
+
+        internal void ResetForLaunch()
+        {
+            SunkByBoarding = false;
+            foreach (var leak in leaks)
+                if (leak.Open) ClearLeak(leak);
+            SetWater(DryHeight);
+        }
+
+        internal void SinkFromBoarding()
+        {
+            if (IsSunk) return;
+            SunkByBoarding = true;
+            SetWater(SinkingHeight);
         }
 
         public bool IsSignalLit(int index) => IsLeaking(index) && leaks[index].SignalLit;
@@ -122,12 +141,15 @@ namespace Galleon
             return leaks != null && index >= 0 && index < leaks.Length && leaks[index].Open;
         }
 
-        public bool Repair(int index)
+        public bool Repair(int index) => Repair(index, null);
+
+        internal bool Repair(int index, CrewDamageTarget operatorCrew)
         {
             if (IsSunk || !IsLeaking(index))
                 return false;
 
             ClearLeak(leaks[index]);
+            operatorCrew?.Score?.AddPoints(50);
             return true;
         }
 
@@ -141,10 +163,20 @@ namespace Galleon
             ActiveDecals -= 2;
         }
 
-        public void Pump(float deltaSeconds)
+        public void Pump(float deltaSeconds) => Pump(deltaSeconds, null);
+
+        internal void Pump(float deltaSeconds, CrewDamageTarget operatorCrew)
         {
-            if (!IsSunk && deltaSeconds > 0f)
-                SetWater(WaterHeight - PumpRate * deltaSeconds);
+            if (IsSunk || !(deltaSeconds > 0f)) return;
+
+            float previousHeight = WaterHeight;
+            SetWater(previousHeight - PumpRate * deltaSeconds);
+            if (ActiveLeaks > 0 && WaterHeight < previousHeight && Time.timeScale > 0f)
+            {
+                // Only count the part of the frame before the pump runs dry.
+                double waterSeconds = ((double)previousHeight - DryHeight) / PumpRate;
+                operatorCrew?.Score?.AddPumpingTime(System.Math.Min(deltaSeconds, waterSeconds));
+            }
         }
 
         private void Update()
@@ -170,7 +202,7 @@ namespace Galleon
         private void LateUpdate()
         {
             // Crew actions resolve first, so an operating pump can save the ship on the last frame.
-            if (!IsSunk && ActiveLeaks != 0)
+            if (!IsSunk && ActiveLeaks != 0 && (!ship || !ship.IsBoarding))
                 SetWater(WaterHeight + ActiveLeaks * IngressPerLeak * Time.deltaTime);
         }
 

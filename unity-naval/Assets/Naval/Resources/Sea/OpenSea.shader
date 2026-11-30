@@ -11,12 +11,11 @@ Shader "Galleon/Open Sea"
             #pragma vertex vert
             #pragma fragment frag
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
-            float4x4 _ShipA, _ShipB;
-            float4 _DeckFlood;
-            float4 _ShipBoundsA, _ShipBoundsB;
-            float4 _SectionSpans;
-            TEXTURE2D(_ShipWidthsA); SAMPLER(sampler_ShipWidthsA);
-            TEXTURE2D(_ShipWidthsB); SAMPLER(sampler_ShipWidthsB);
+            int _HullCount;
+            float4x4 _ShipFrames[6];
+            float4 _HullBounds[6], _HullState[6];
+            TEXTURE2D(_SloopWidths); SAMPLER(sampler_SloopWidths);
+            TEXTURE2D(_BrigWidths); SAMPLER(sampler_BrigWidths);
             struct Varyings { float4 clip : SV_POSITION; float3 world : TEXCOORD0; };
             float wave(float2 p, float t)
             {
@@ -35,23 +34,25 @@ Shader "Galleon/Open Sea"
                 Varyings o;
                 o.world = TransformObjectToWorld(p.xyz);
                 float4 world = float4(o.world, 1);
-                float sheltered = max(_DeckFlood.x * hullShelter(mul(_ShipA, world).xyz, _ShipBoundsA),
-                                      _DeckFlood.y * hullShelter(mul(_ShipB, world).xyz, _ShipBoundsB));
+                float sheltered = 0;
+                for (int k = 0; k < _HullCount; k++)
+                    sheltered = max(sheltered, _HullState[k].y * hullShelter(mul(_ShipFrames[k], world).xyz, _HullBounds[k]));
                 o.world.y += (1 - sheltered) * wave(o.world.xz, _Time.y);
                 o.clip = TransformWorldToHClip(o.world);
                 return o;
             }
-            bool insideShip(float3 p, float4 hull, float span, TEXTURE2D_PARAM(widths, widthsSampler))
+            bool insideShip(float3 p, float4 hull, float brig)
             {
                 if (hull.x <= 0 || abs(p.x) > hull.z || p.z < 0 || p.z > hull.x) return false;
-                float2 uv = (saturate(p.zy / max(float2(span, hull.y), .001)) * float2(61, 50) + .5) / float2(62, 51);
-                float width = SAMPLE_TEXTURE2D_LOD(widths, widthsSampler, uv, 0).r;
+                float2 uv = (saturate(p.zy / max(hull.xy, .001)) * float2(61, 50) + .5) / float2(62, 51);
+                float width = brig < .5 ? SAMPLE_TEXTURE2D_LOD(_SloopWidths, sampler_SloopWidths, uv, 0).r
+                                        : SAMPLE_TEXTURE2D_LOD(_BrigWidths, sampler_BrigWidths, uv, 0).r;
                 return abs(p.x) < width - hull.w;
             }
             half4 frag(Varyings i) : SV_Target
             {
-                if (insideShip(mul(_ShipA,float4(i.world,1)).xyz, _ShipBoundsA, _SectionSpans.x, TEXTURE2D_ARGS(_ShipWidthsA, sampler_ShipWidthsA)) ||
-                    insideShip(mul(_ShipB,float4(i.world,1)).xyz, _ShipBoundsB, _SectionSpans.y, TEXTURE2D_ARGS(_ShipWidthsB, sampler_ShipWidthsB))) discard;
+                for (int k = 0; k < _HullCount; k++)
+                    if (insideShip(mul(_ShipFrames[k], float4(i.world, 1)).xyz, _HullBounds[k], _HullState[k].x)) discard;
                 float2 p=i.world.xz;
                 float t=_Time.y;
                 float2 d = p - _WorldSpaceCameraPos.xz;

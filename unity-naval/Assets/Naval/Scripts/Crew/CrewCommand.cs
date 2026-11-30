@@ -17,6 +17,7 @@ namespace Galleon
         public CrewWeapon WeaponKey;
         public bool AimPressed, AttackPressed, AttackHeld;
         public bool JumpPressed;
+        public bool SuicideHeld;
         public bool Sprint;
         public int SailChange;
         public float Zoom;
@@ -37,6 +38,7 @@ namespace Galleon
                 else if (keys.digit2Key.wasPressedThisFrame || keys.numpad2Key.wasPressedThisFrame) value.WeaponKey = CrewWeapon.Cutlass;
                 else if (keys.digit3Key.wasPressedThisFrame || keys.numpad3Key.wasPressedThisFrame) value.WeaponKey = CrewWeapon.Medicine;
                 value.JumpPressed = keys.spaceKey.wasPressedThisFrame;
+                value.SuicideHeld = keys.rKey.isPressed;
                 value.Sprint = keys.leftShiftKey.isPressed || keys.rightShiftKey.isPressed;
                 value.SailChange = Axis(keys.wKey.wasPressedThisFrame, keys.sKey.wasPressedThisFrame);
             }
@@ -53,6 +55,7 @@ namespace Galleon
             value.Look = new Vector2(Input.GetAxisRaw("Mouse X"), Input.GetAxisRaw("Mouse Y")) * 15f;
             value.UsePressed = Input.GetKeyDown(KeyCode.E);
             value.JumpPressed = Input.GetKeyDown(KeyCode.Space);
+            value.SuicideHeld = Input.GetKey(KeyCode.R);
             if (Input.GetKeyDown(KeyCode.Alpha1) || Input.GetKeyDown(KeyCode.Keypad1)) value.WeaponKey = CrewWeapon.Pistol;
             else if (Input.GetKeyDown(KeyCode.Alpha2) || Input.GetKeyDown(KeyCode.Keypad2)) value.WeaponKey = CrewWeapon.Cutlass;
             else if (Input.GetKeyDown(KeyCode.Alpha3) || Input.GetKeyDown(KeyCode.Keypad3)) value.WeaponKey = CrewWeapon.Medicine;

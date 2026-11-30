@@ -19,6 +19,15 @@ namespace Galleon
             Vector3 foot;
             switch (role)
             {
+                case CrewPlayer.Role.Swivel:
+                    foot = ship.Company ? ship.Company.DeckPaths.ClosestFoot(mark - Vector3.up * .9f, true) :
+                        hull.InverseTransformPoint(crewFoot);
+                    break;
+                case CrewPlayer.Role.Unhook:
+                    foot = mark - Vector3.up;
+                    forward = Planar(hull.InverseTransformPoint(ship.BoardingAnchor) - foot);
+                    if (forward.sqrMagnitude < .5f) forward = Vector3.right;
+                    break;
                 case CrewPlayer.Role.Helm:
                     // The sloop's interaction marker is .10 m aft of the wheel pivot. Its
                     // cambered deck is .859 m below the hub at the authored .60 m stance.

@@ -22,7 +22,7 @@ namespace Galleon
             foreach (var choice in new[] { ShipType.Sloop, ShipType.Brigantine })
             {
                 type = choice;
-                Click(game.Menu.GetShipButton(type));
+                yield return SelectDuelShip(type);
                 Click(game.Menu.StartButton);
                 var navy = game.Navy;
                 Require(!game.IsCombatTest && Ship && Ship.Definition.Type == type && navy &&
@@ -58,6 +58,9 @@ namespace Galleon
                 yield return null;
             }
             yield return CaptainApproach();
+            game.ReturnToMenu();
+            yield return null;
+            yield return CheckIslandCollisions();
         }
 
         void PlaceContactCase(ModelHullProbe probe, string name, Vector3 playerPosition, float playerCourse,
@@ -208,7 +211,7 @@ namespace Galleon
         {
             const string name = "navy captain approaches anchored player";
             type = ShipType.Brigantine;
-            Click(game.Menu.GetShipButton(type));
+            yield return SelectDuelShip(type);
             Click(game.Menu.StartButton);
             var navy = game.Navy;
             Require(Ship && navy && Ship.Company.enabled && navy.Company.enabled && navy.Company.Captain is CrewMate,

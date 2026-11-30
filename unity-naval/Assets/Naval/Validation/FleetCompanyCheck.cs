@@ -16,8 +16,10 @@ namespace Galleon
         {
             var check = session.gameObject.AddComponent<FleetCheck>();
             bool helmOnly = Array.IndexOf(Environment.GetCommandLineArgs(), "-company-helm-only") >= 0;
-            check.StartCheck(session, directory, helmOnly ? "company-helm-check" : "company-check", "Ship company",
-                check.RunCompany(helmOnly));
+            bool scoreOnly = Array.IndexOf(Environment.GetCommandLineArgs(), "-company-work-score-only") >= 0;
+            string report = scoreOnly ? "company-work-score-check" : helmOnly ? "company-helm-check" : "company-check";
+            check.StartCheck(session, directory, report, "Ship company",
+                scoreOnly ? check.RunCompanyWorkScore() : check.RunCompany(helmOnly));
         }
 
         IEnumerator RunCompany(bool helmOnly)
@@ -32,7 +34,7 @@ namespace Galleon
                 foreach (var choice in new[] { ShipType.Sloop, ShipType.Brigantine })
                 {
                     type = choice;
-                    Click(game.Menu.GetShipButton(type));
+                    yield return SelectDuelShip(type);
                     Require(game.IsInMenu && game.SelectedType == type, "ship selected in ordinary fleet menu");
                     if (helmOnly)
                     {
@@ -48,6 +50,7 @@ namespace Galleon
                         Click(game.Menu.StartButton);
                         yield return CompanyUnderWay();
                         yield return CompanyBackToMenu();
+                        yield return OpenDuelSetup();
                     }
 
                     Click(game.Menu.StartButton);
@@ -55,7 +58,7 @@ namespace Galleon
                     using (new AcceptanceCompanyFixture(game.Navy))
                     {
                         CheckNewVoyageGuns();
-                        Note("FIXTURE the enemy remains at its ordinary spawn anchor while the pirate crew staffs and fires its full starboard battery.");
+                        PlaceCompanyGunFixture();
                         var target = game.Navy.Flooding;
                         target.enabled = false; // Continue to receive real impacts without ending the measured cases.
                         try
@@ -82,6 +85,7 @@ namespace Galleon
 
                     if (!fireOnly)
                     {
+                        yield return OpenDuelSetup();
                         Click(game.Menu.StartButton);
                         using (new AcceptanceCompanyFixture(Ship))
                         {
@@ -101,7 +105,9 @@ namespace Galleon
                         yield return CompanyBackToMenu();
                     }
 
+                    yield return OpenDuelSetup();
                     Click(game.Menu.StartButton);
+                    PlaceCompanyGunFixture();
                     yield return CompanyLastSailor(Small ? Ship : game.Navy, Small ? game.Navy : Ship);
                     yield return CompanyBackToMenu();
                 }
@@ -209,6 +215,20 @@ namespace Galleon
                 HorizontalTravel(playerStart, Ship.transform.position) > .7f && Ship.Speed > .5f &&
                 Mathf.Abs(Mathf.DeltaAngle(heading, Ship.Course)) > .5f,
                 $"normal helm moves the ship, rudder right={right:F2} left={left:F2} course={Ship.Course:F1} speed={Ship.Speed:F2}");
+            var helm = enemy.Rig.Helm;
+            bool steered = false;
+            for (int frame = 0; frame < 80 && navyCaptain.Health > 0; frame++)
+            {
+                steered = AtWheel(navyCaptain) && !enemy.Anchored &&
+                    Vector3.Distance(navyCaptain.transform.position, helm.position) < 2f &&
+                    HorizontalTravel(enemyStart, enemy.transform.position) > 1f;
+                if (steered) break;
+                yield return null;
+            }
+            Require(steered, $"original navy captain steers at the physical wheel while under way, " +
+                $"health={navyCaptain.Health} job={navyCaptain.Job} atPost={navyCaptain.AtPost} " +
+                $"wheelDistance={Vector3.Distance(navyCaptain.transform.position, helm.position):F2}m " +
+                $"sail={enemy.SailStep} course={enemy.Course:F1} displacement={HorizontalTravel(enemyStart, enemy.transform.position):F2}m");
             yield return Photograph("company-helm-" + type);
             yield return KeyTap(Key.S);
             Require(!Ship.Anchored && Ship.SailStep == 1, "S reefs to half sail and leaves the ship under way");
@@ -216,15 +236,10 @@ namespace Galleon
             Require(Ship.Anchored && Ship.SailStep == 0, "a second S furls sail and lowers anchor");
             yield return KeyTap(Key.E);
             yield return HoldKeys(48);
-            var helm = enemy.Rig.Helm;
             Require(Crew.StationName.Length == 0 && Ship.Company.ActingCaptain == null &&
                 !Ship.Company.Mates.Any(mate => mate.Job == Role.Helm) && Ship.Anchored &&
                 Ship.SailStep == 0 && Mathf.Abs(Ship.Rudder) < .03f,
                 $"living pirate captain steps away and leaves the helm vacant at sail step {Ship.SailStep}");
-            Require(navyCaptain && navyCaptain.AtPost && navyCaptain.Job == Role.Helm &&
-                Vector3.Distance(navyCaptain.transform.position, helm.position) < 2f &&
-                HorizontalTravel(enemyStart, enemy.transform.position) > 1f,
-                $"original navy captain steers at the physical wheel, anchor={enemy.Anchored} sail={enemy.SailStep} course={enemy.Course:F1} displacement={HorizontalTravel(enemyStart, enemy.transform.position):F2}m");
             for (int frame = 0; frame < 560 && enemy.Company.ShotsFired == 0 && !game.IsGameOver; frame++)
                 yield return null;
             Require(enemy.Company.ShotsFired > 0,
@@ -234,6 +249,16 @@ namespace Galleon
 
         static float HorizontalTravel(Vector3 before, Vector3 after) =>
             Vector3.ProjectOnPlane(after - before, Vector3.up).magnitude;
+
+        void PlaceCompanyGunFixture()
+        {
+            var navy = game.Navy;
+            var centre = navy.SpawnCentre;
+            centre.x = Ship.SpawnCentre.x + 72f;
+            navy.PlaceAtSea(centre, navy.Course);
+            Physics.SyncTransforms();
+            Note("FIXTURE the navy remains at anchor 72m to starboard, outside grapple range, with its original heading and longitudinal offset.");
+        }
 
         int CompanyMannedGuns(int side)
         {
@@ -523,6 +548,7 @@ namespace Galleon
         {
             var target = game.Navy;
             var position = target.transform.position;
+            var rotation = target.transform.rotation;
             bool moving = target.enabled;
             bool flooding = target.Flooding.enabled;
             using var silentTarget = new AcceptanceCompanyFixture(target);
@@ -539,7 +565,7 @@ namespace Galleon
             }
             finally
             {
-                target.transform.position = position;
+                target.transform.SetPositionAndRotation(position, rotation);
                 target.enabled = moving;
                 target.Flooding.enabled = flooding;
                 Physics.SyncTransforms();
@@ -609,7 +635,9 @@ namespace Galleon
 
             if (!replaceDeputy)
             {
-                CompanyPlaceHelmTarget(52f, 12f);
+                // A close opponent abeam of its own midships and on our port quarter
+                // remains inside the half-sail band as the deputy starts the left turn.
+                CompanyPlaceHelmTarget(61.5f, -117f, broadside: true);
                 float closeCourse = vessel.Course;
                 float rightmostTurn = 0f;
                 bool turnedLeft = false;
@@ -692,16 +720,25 @@ namespace Galleon
 
         static bool AtWheel(CrewMate mate) => mate.Job == Role.Helm && mate.AtPost;
 
-        void CompanyPlaceHelmTarget(float distance, float bearing)
+        void CompanyPlaceHelmTarget(float distance, float bearing, bool broadside = false)
         {
             var vessel = Ship;
             var target = game.Navy;
             Vector3 sourceCentre = vessel.transform.TransformPoint(0f, vessel.Definition.DryDraft, vessel.Definition.PivotZ);
+            if (broadside)
+                target.transform.rotation = Quaternion.Euler(0f, vessel.Course + bearing - 90f, 0f);
             Vector3 targetCentre = target.transform.TransformPoint(0f, target.Definition.DryDraft, target.Definition.PivotZ);
             Vector3 destination = sourceCentre + Quaternion.Euler(0f, vessel.Course + bearing, 0f) * Vector3.forward * distance;
             target.transform.position += Vector3.ProjectOnPlane(destination - targetCentre, Vector3.up);
             Physics.SyncTransforms();
-            Note($"FIXTURE stationary opponent at {distance:F0}m, bearing {bearing:F0} degrees to starboard of the current heading.");
+            if (broadside)
+            {
+                float clearance = vessel.Rig.SwivelGuns.Min(gun =>
+                    Mathf.Abs(target.transform.InverseTransformPoint(gun.Muzzle.position).x) - target.Definition.Beam * .5f);
+                Require(clearance > NavalShip.GrappleRange && distance <= 64f,
+                    $"near helm target at {distance:F1}m, nearest swivel-to-beam clearance {clearance:F2}m");
+            }
+            Note($"FIXTURE stationary opponent at {distance:F1}m, bearing {bearing:F0} degrees relative to the current heading.");
         }
 
         IEnumerator CompanyBoardEnemy()

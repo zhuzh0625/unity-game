@@ -5,18 +5,19 @@ namespace Galleon
 {
     internal enum CrewDuty { Captain, Gunner, DamageControl }
 
-    public sealed class CrewMate : CrewDamageTarget
+    public sealed partial class CrewMate : CrewDamageTarget
     {
         internal const float WalkSpeed = 2.6f;
         readonly CrewHealth life = new();
         readonly List<Vector3> route = new();
         NavalShip ship;
+        NavalWorld sea;
         CrewDeckPaths paths;
         SailorModel sailor;
         Vector3 workFoot, workFacing;
         int step;
         float phase;
-        double progress, respawnAt;
+        double progress;
         string workClip;
 
         internal CrewDuty Duty { get; private set; }
@@ -31,6 +32,8 @@ namespace Galleon
         internal void Initialize(NavalShip ship, CrewDeckPaths paths, int slot, CrewDuty duty, Vector3 localSpawn, int rosterIndex)
         {
             this.ship = ship;
+            CurrentDeck = ship;
+            sea = ship.GetComponentInParent<NavalWorld>();
             this.paths = paths;
             Slot = slot;
             Duty = duty;
@@ -45,7 +48,7 @@ namespace Galleon
 
         internal bool Assign(CrewPlayer.Role role, int index = -1)
         {
-            if (!ship || ship.Flooding.IsSunk || Health <= 0) return false;
+            if (!ship || CurrentDeck != ship || crossingTo || ship.Flooding.IsSunk || Health <= 0) return false;
             if (role == Job && index == JobIndex) return true;
             var rig = ship.Rig;
             var target = role switch
@@ -54,6 +57,7 @@ namespace Galleon
                 CrewPlayer.Role.Pump => At(rig.Pumps, index),
                 CrewPlayer.Role.Gun => At(rig.Guns, index),
                 CrewPlayer.Role.Leak => At(rig.LeakInside, index),
+                CrewPlayer.Role.Unhook => ship.Company.HookWork,
                 _ => null
             };
             if (!target) return false;
@@ -71,13 +75,15 @@ namespace Galleon
             workClip = role switch
             {
                 CrewPlayer.Role.Helm => small ? "HelmSmall" : "HelmMedium",
-                CrewPlayer.Role.Leak => "Repair",
+                CrewPlayer.Role.Leak or CrewPlayer.Role.Unhook => "Repair",
                 CrewPlayer.Role.Pump => small ? "PumpSmall" : "PumpMedium",
                 CrewPlayer.Role.Gun when small => "GunSmall",
                 CrewPlayer.Role.Gun when foot.y > ship.Definition.Data.lowerDeck + 1f => "GunMediumUpper",
                 _ => "GunMediumLower"
             };
             progress = phase = 0f;
+            slashTime = -1f;
+            sailor.ShowWeapon(CrewWeapon.None);
             step = (transform.localPosition - foot).sqrMagnitude < .0001f ? route.Count : 0;
             return true;
         }
@@ -114,7 +120,7 @@ namespace Galleon
         {
             if (!Job.HasValue) return;
             DropJob();
-            if (Health > 0 && !ship.Flooding.IsSunk)
+            if (Health > 0 && !ship.IsBoarding && CurrentDeck == ship && !ship.Flooding.IsSunk)
                 paths.TryRoute(transform.localPosition, paths.Berth(Slot), route);
         }
 
@@ -122,21 +128,53 @@ namespace Galleon
         {
             if (!ship || ship.Flooding.IsSunk || !isActiveAndEnabled || Time.timeScale <= 0f) return;
             if (!life.Damage(amount) || Health != 0) return;
+            Die(!IsOverboard());
+        }
+
+        internal void HandleFleetSinking()
+        {
+            if (ship && transform.IsChildOf(ship.transform)) DieOverboard();
+        }
+
+        void DieOverboard()
+        {
+            if (!life.Damage(Health)) return;
+            Die(false);
+            NotifySuicide();
+        }
+
+        bool IsOverboard()
+        {
+            if (!ship.IsFleetShip) return false;
+            Vector3 foot = transform.position;
+            Vector3 local = CurrentDeck.transform.InverseTransformPoint(foot);
+            if (local.z >= 0f && local.z <= CurrentDeck.Definition.Length &&
+                Mathf.Abs(local.x) <= CurrentDeck.Definition.HalfBreadth(local.z, local.y) + CrewPlayer.SkinWidth) return false;
+            return foot.y <= (sea ? sea.SurfaceHeight(foot) : 0f);
+        }
+
+        void Die(bool onDeck)
+        {
             DropJob();
+            crossingTo = null;
+            quarry = null;
+            slashTime = -1f;
+            ReturningHome = false;
             Physics.SyncTransforms();
-            Vector3 up = ship.transform.up;
+            Vector3 up = CurrentDeck.transform.up;
             Vector3 forward = sailor.Forward;
-            if (Physics.Raycast(sailor.Foot + up * .24f, -up, out var support, .65f,
+            if (onDeck && Physics.Raycast(sailor.Foot + up * .24f, -up, out var support, .65f,
                     Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore) &&
-                support.transform.IsChildOf(ship.transform) && Vector3.Dot(support.normal, up) > .35f)
+                support.transform.IsChildOf(CurrentDeck.transform) && Vector3.Dot(support.normal, up) > .35f)
             {
-                CrewPlayer.FitOnDeck(ship, ref support, ref forward);
+                CrewPlayer.FitOnDeck(CurrentDeck, ref support, ref forward);
                 transform.position = support.point + support.normal * .008f;
                 up = support.normal;
             }
             sailor.LieDown(forward, up);
-            respawnAt = Time.timeAsDouble + 10.0;
+            respawnAt = Time.timeAsDouble + (ship.IsBoarding ? ShipCompany.BoardingRespawnSeconds : 10f);
             NavalAudio.Voice(this, SailorLine.Death);
+            NotifyDeath();
         }
 
         void Update()
@@ -151,16 +189,29 @@ namespace Galleon
             {
                 if (Time.timeAsDouble >= respawnAt && CrewRespawnArea.TryPickLocalFoot(ship, out var foot))
                 {
+                    SetDeck(ship);
                     transform.localPosition = foot;
                     life.Restore();
+                    pistolLoaded = true;
+                    nextCombatPlan = 0f;
                     sailor.Face(0f, true, 0f);
                     sailor.Pose("Idle", 0f, 1f);
                     paths.TryRoute(foot, paths.Berth(Slot), route);
                 }
                 return;
             }
+            if (IsOverboard())
+            {
+                DieOverboard();
+                return;
+            }
             if (ship.Company && !ship.Company.enabled) return;
             float dt = Time.deltaTime;
+            if (ship.IsBoarding && !Job.HasValue)
+            {
+                FightBoarding(dt);
+                return;
+            }
             if (step < route.Count)
             {
                 SetRepairAudio(false);
@@ -182,7 +233,7 @@ namespace Galleon
                     working = !ship.IsLoaded(JobIndex);
                     if (working && (progress += dt) >= CrewPlayer.CannonLoadSeconds)
                     {
-                        ship.Load(JobIndex);
+                        ship.Load(JobIndex, this);
                         progress = 0f;
                     }
                     if (ship.IsLoaded(JobIndex)) ship.Company.FireReadyGun(this);
@@ -192,14 +243,23 @@ namespace Galleon
                     SetRepairAudio(true);
                     if ((progress += dt) >= CrewPlayer.HullRepairSeconds)
                     {
-                        ship.Flooding.Repair(JobIndex);
+                        ship.Flooding.Repair(JobIndex, this);
                         ClearJob();
+                        return;
+                    }
+                    break;
+                case CrewPlayer.Role.Unhook:
+                    if (!ship.IsBoarding) { ClearJob(); return; }
+                    SetRepairAudio(true);
+                    if ((progress += dt) >= ShipCompany.UnhookSeconds)
+                    {
+                        ship.TryDetachGrapple(this);
                         return;
                     }
                     break;
                 case CrewPlayer.Role.Pump:
                     if (ship.Flooding.ActiveLeaks == 0 && ship.Flooding.WaterLevel01 <= 0f) { ClearJob(); return; }
-                    ship.Flooding.Pump(dt);
+                    ship.Flooding.Pump(dt, this);
                     break;
                 case CrewPlayer.Role.Helm:
                     working = Mathf.Abs(ship.Rudder) > .02f;

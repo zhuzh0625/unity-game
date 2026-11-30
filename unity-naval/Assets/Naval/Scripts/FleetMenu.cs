@@ -5,7 +5,7 @@ using UI = UnityEngine.UI;
 
 namespace Galleon
 {
-    public sealed class FleetMenu : MonoBehaviour
+    public sealed partial class FleetMenu : MonoBehaviour
     {
         static readonly ShipType[] Ships = (ShipType[])System.Enum.GetValues(typeof(ShipType));
         static readonly Color Ink = new Color32(19, 39, 43, 255);
@@ -22,9 +22,21 @@ namespace Galleon
         readonly UI.Button[] buttons = new UI.Button[Ships.Length];
         readonly UI.Image[] marks = new UI.Image[Ships.Length];
         readonly TextMeshProUGUI[] names = new TextMeshProUGUI[Ships.Length];
+        readonly UI.Button[] fleetShipButtons = new UI.Button[FleetBattle.Berths.Length];
+        readonly UI.Button[] fleetRoleButtons = new UI.Button[2];
+        RectTransform duelList, fleetSetup;
+        bool fleetSelected;
+        int fleetSlot;
+        bool fleetHelm = true;
+
         public UI.Button StartButton { get; private set; }
         public UI.Button CombatButton { get; private set; }
+        public UI.Button FleetButton { get; private set; }
+        internal UI.Button DuelButton { get; private set; }
+        public UI.Button FleetStartButton { get; private set; }
         public UI.Button GetShipButton(ShipType type) => buttons[System.Array.IndexOf(Ships, type)];
+        public UI.Button GetFleetShipButton(int slot) => fleetShipButtons[slot];
+        public UI.Button GetFleetRoleButton(bool helm) => fleetRoleButtons[helm ? 0 : 1];
 
         NavalGame game;
         TMP_FontAsset font;
@@ -53,12 +65,19 @@ namespace Galleon
             var edge = Rect(rail, "BrassEdge", new Vector2(1, 0), Vector2.one, new Vector2(-2, 0), Vector2.zero);
             Fill(edge, Brass);
             Text(Row(rail, "Title", 59, 76), "风帆海战", 51, Paper).fontStyle = FontStyles.Bold;
+            BuildSettings(rail);
             Text(Row(rail, "Mode", 139, 33), "单人海战 · AI 船员协作", 21, Brass);
             Fill(Row(rail, "TitleRule", 201, 1), Line);
+            var modes = Row(rail, "BattleModes", 228, 48);
+            FleetButton = Choice(Half(modes, "FleetMode", false), "3v3 海战");
+            FleetButton.onClick.AddListener(() => SelectMode(true));
+            DuelButton = Choice(Half(modes, "DuelMode", true), "1v1 测试");
+            DuelButton.onClick.AddListener(() => SelectMode(false));
 
             var list = Rect(rail, "FleetList", new Vector2(0, .5f), new Vector2(1, .5f),
                 new Vector2(0, -103), new Vector2(0, 103));
-            Text(Row(list, "ChooseShip", 0, 32), "选择船只", 17, Muted);
+            duelList = list;
+            Text(Row(list, "ChooseShip", 0, 32), "选择对战船型", 17, Muted);
             for (int i = 0; i < Ships.Length; i++)
             {
                 var type = Ships[i];
@@ -90,27 +109,32 @@ namespace Galleon
                 new Vector2(-39, -11), new Vector2(-17, 11));
             Text(arrow, "›", 28, Ink, TextAlignmentOptions.Center);
             for (int i = 0; i < buttons.Length; i++)
-                Link(buttons[i], i == 0 ? StartButton : buttons[i - 1], i == buttons.Length - 1 ? CombatButton : buttons[i + 1]);
-            Link(CombatButton, buttons[buttons.Length - 1], StartButton);
-            Link(StartButton, CombatButton, buttons[0]);
+                Link(buttons[i], i == 0 ? DuelButton : buttons[i - 1],
+                    i == buttons.Length - 1 ? CombatButton : buttons[i + 1], FleetButton, DuelButton);
+            Link(CombatButton, buttons[buttons.Length - 1], StartButton, FleetButton, DuelButton);
+            Link(StartButton, CombatButton, DuelButton, FleetButton, DuelButton);
+            BuildFleetSetup(rail);
 
             var plaque = Rect(transform, "Dimensions", new Vector2(1, 0), new Vector2(1, 0),
                 new Vector2(-329, 32), new Vector2(-30, 80));
             Fill(plaque, new Color(.055f, .112f, .12f, .91f));
             measurements = Text(Rect(plaque, "HullMeasurements", Vector2.zero, Vector2.one,
                 new Vector2(10, 0), new Vector2(-10, 0)), "", 17, Paper, TextAlignmentOptions.Center);
+            SetModeVisibility(true);
         }
 
         internal void Show(ShipType type)
         {
             gameObject.SetActive(true);
+            SetSettingsOpen(false);
+            SetModeVisibility(true);
             ShowShip(type);
-            GetShipButton(type).Select();
+            SelectFleetShip(fleetSlot);
+            FleetStartButton.Select();
         }
 
         internal void ShowShip(ShipType type)
         {
-            var definition = ShipDefinition.For(type);
             for (int i = 0; i < Ships.Length; i++)
             {
                 bool chosen = Ships[i] == type;
@@ -118,6 +142,100 @@ namespace Galleon
                 buttons[i].image.color = chosen ? Highlight : Panel;
                 names[i].color = chosen ? Brass : Paper;
             }
+            if (!fleetSelected) ShowPreview(type);
+        }
+
+        void BuildFleetSetup(RectTransform rail)
+        {
+            fleetSetup = Rect(rail, "FleetSetup", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+            var setup = Rect(fleetSetup, "FleetChoices", new Vector2(0, .5f), new Vector2(1, .5f),
+                new Vector2(0, -185), new Vector2(0, 103));
+            Text(Row(setup, "ChooseFleetShip", 0, 26), "选择己方母船", 17, Muted);
+            for (int i = 0; i < fleetShipButtons.Length; i++)
+            {
+                int slot = i;
+                var row = Row(setup, "FleetShip" + i, 32 + i * 49, 43);
+                fleetShipButtons[i] = Choice(row, FleetBattle.Berths[i].Name, 18);
+                fleetShipButtons[i].onClick.AddListener(() => SelectFleetShip(slot));
+            }
+
+            Text(Row(setup, "ChooseFleetRole", 186, 28), "选择身份", 17, Muted);
+            var roles = Row(setup, "FleetRoles", 221, 45);
+            for (int i = 0; i < fleetRoleButtons.Length; i++)
+            {
+                bool helm = i == 0;
+                fleetRoleButtons[i] = Choice(Half(roles, helm ? "Helmsman" : "Sailor", !helm), helm ? "船长" : "船员");
+                fleetRoleButtons[i].onClick.AddListener(() => SelectFleetRole(helm));
+            }
+
+            var launch = Rect(fleetSetup, "StartFleetBattle", Vector2.zero, Vector2.right,
+                new Vector2(Inset, 52), new Vector2(-Inset, 112));
+            FleetStartButton = Choice(launch, "开始海战", 23, Brass);
+            FleetStartButton.onClick.AddListener(() => game.StartFleetBattle(fleetSlot, fleetHelm));
+
+            for (int i = 0; i < fleetShipButtons.Length - 1; i++)
+                Link(fleetShipButtons[i], i == 0 ? FleetButton : fleetShipButtons[i - 1],
+                    fleetShipButtons[i + 1], FleetButton, DuelButton);
+            SelectFleetRole(fleetHelm);
+        }
+
+        void SelectMode(bool fleet)
+        {
+            SetModeVisibility(fleet);
+            if (fleet)
+            {
+                SelectFleetShip(fleetSlot);
+                GetFleetShipButton(fleetSlot).Select();
+            }
+            else
+            {
+                ShowShip(game.SelectedType);
+                GetShipButton(game.SelectedType).Select();
+            }
+        }
+
+        void SetModeVisibility(bool fleet)
+        {
+            fleetSelected = fleet;
+            duelList.gameObject.SetActive(!fleet);
+            StartButton.gameObject.SetActive(!fleet);
+            CombatButton.gameObject.SetActive(!fleet);
+            fleetSetup.gameObject.SetActive(fleet);
+            SetChoice(DuelButton, !fleet);
+            SetChoice(FleetButton, fleet);
+            var launch = fleet ? FleetStartButton : StartButton;
+            var ship = fleet ? GetFleetShipButton(fleetSlot) : GetShipButton(game.SelectedType);
+            Link(FleetButton, SettingsButton, ship, null, DuelButton);
+            Link(DuelButton, SettingsButton, ship, FleetButton, null);
+            Link(SettingsButton, launch, fleet ? FleetButton : DuelButton, FleetButton, DuelButton);
+        }
+
+        void SelectFleetShip(int slot)
+        {
+            fleetSlot = slot;
+            for (int i = 0; i < fleetShipButtons.Length; i++)
+                SetChoice(fleetShipButtons[i], i == slot);
+            ShowPreview(FleetBattle.Berths[slot].Type);
+        }
+
+        void SelectFleetRole(bool helm)
+        {
+            fleetHelm = helm;
+            var lastShip = fleetShipButtons[fleetShipButtons.Length - 1];
+            for (int i = 0; i < fleetRoleButtons.Length; i++)
+            {
+                var choice = fleetRoleButtons[i];
+                var alternate = fleetRoleButtons[1 - i];
+                SetChoice(choice, (i == 0) == helm);
+                Link(choice, lastShip, FleetStartButton, alternate, alternate);
+            }
+            Link(lastShip, fleetShipButtons[fleetShipButtons.Length - 2], GetFleetRoleButton(helm), FleetButton, DuelButton);
+            Link(FleetStartButton, GetFleetRoleButton(helm), FleetButton, FleetButton, DuelButton);
+        }
+
+        void ShowPreview(ShipType type)
+        {
+            var definition = ShipDefinition.For(type);
             measurements.text = $"全长  {definition.Length:0.#} m     船宽  {definition.Beam:0.#} m";
             if (preview && previewType == type) return;
             ClearPreview();
@@ -191,10 +309,28 @@ namespace Galleon
             camera.transform.SetPositionAndRotation(target - look * Vector3.forward * distance, look);
         }
 
-        static void Link(UI.Button button, UI.Button previous, UI.Button next)
+        static void Link(UI.Selectable button, UI.Selectable previous, UI.Selectable next, UI.Selectable left, UI.Selectable right)
         {
             button.navigation = new UI.Navigation { mode = UI.Navigation.Mode.Explicit,
-                selectOnUp = previous, selectOnDown = next, selectOnLeft = previous, selectOnRight = next };
+                selectOnUp = previous, selectOnDown = next, selectOnLeft = left, selectOnRight = right };
+        }
+
+        static RectTransform Half(Transform parent, string name, bool right) => right
+            ? Rect(parent, name, new Vector2(.5f, 0), Vector2.one, new Vector2(5, 0), Vector2.zero)
+            : Rect(parent, name, Vector2.zero, new Vector2(.5f, 1), Vector2.zero, new Vector2(-5, 0));
+
+        UI.Button Choice(RectTransform rect, string caption, float size = 20, Color? background = null)
+        {
+            var button = MakeButton(rect, background ?? Panel);
+            Text(Rect(rect, "Caption", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero),
+                caption, size, background.HasValue ? Ink : Paper, TextAlignmentOptions.Center).fontStyle = FontStyles.Bold;
+            return button;
+        }
+
+        static void SetChoice(UI.Button button, bool chosen)
+        {
+            button.image.color = chosen ? Highlight : Panel;
+            button.GetComponentInChildren<TextMeshProUGUI>().color = chosen ? Brass : Paper;
         }
 
         internal static UI.Button MakeButton(RectTransform rect, Color background)

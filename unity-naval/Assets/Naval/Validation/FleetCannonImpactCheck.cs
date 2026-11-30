@@ -37,8 +37,9 @@ namespace Galleon
             const string sloopHull = "Collision_HullAndBulwarks";
             yield return CheckCannonAtStations(ShipType.Sloop, "waterline",
                 new Vector3(2.228373f, 1.65000045f, 6.64999962f), Vector3.left, sloopHull, 5, 100);
+            // The reference shot grazed the upper edge of this plank. Sample its face 2 cm below that edge.
             yield return CheckCannonAtStations(ShipType.Sloop, "stern",
-                new Vector3(2.16491365f, 3.5165894f, 3.203124f), Vector3.left, sloopHull, 4, 50);
+                new Vector3(2.1665072f, 3.4965894f, 3.203124f), Vector3.left, sloopHull, 4, 50);
             yield return CheckCannonAtStations(ShipType.Brigantine, "waterline",
                 new Vector3(3.497335f, 1.89000022f, 12.6000023f), Vector3.left, "Collision_Fixtures", 10, 100);
             yield return CheckCannonAtStations(ShipType.Brigantine, "stern",
@@ -46,6 +47,8 @@ namespace Galleon
                 "Collision_Shell", 7, 50);
             yield return CheckNavyCannonAtBrigHelm(1);
             yield return CheckNavyCannonAtBrigHelm(-1);
+            yield return CheckPlayerCannonResults();
+            yield return CheckCannonPoints();
         }
 
         IEnumerator CheckNavyCannonAtBrigHelm(int side)
@@ -62,11 +65,16 @@ namespace Galleon
             using (new AcceptanceCompanyFixture(vessel))
             {
                 vessel.enabled = source.enabled = vessel.Flooding.enabled = false;
+                const float spacing = 72f;
                 vessel.transform.SetPositionAndRotation(new Vector3(0f, -vessel.Draft, 0f), Quaternion.identity);
-                source.transform.SetPositionAndRotation(new Vector3(side * 40f, -source.Draft, 1.4f), Quaternion.identity);
+                source.transform.SetPositionAndRotation(new Vector3(side * spacing, -source.Draft, 1.4f), Quaternion.identity);
                 Physics.SyncTransforms();
+                foreach (var swivel in source.Rig.SwivelGuns)
+                    Require(Mathf.Abs(vessel.transform.InverseTransformPoint(swivel.Muzzle.position).x) -
+                        vessel.Definition.Beam * .5f > NavalShip.GrappleRange,
+                        $"navy {broadside}: the swivel muzzle is outside hook range of the nearest beam edge");
                 Note($"FIXTURE navy attacks the brigantine's {broadside} side. Dry level hulls, same heading, " +
-                    "40m across and 1.4m forward. Player company is idle and ingress paused. Both crews retain their hitboxes.");
+                    $"{spacing}m across and 1.4m forward. Player company is idle and ingress paused. Both crews retain their hitboxes.");
                 CheckNewVoyageGuns();
                 yield return HoldKeys(1, Key.E);
                 yield return HoldKeys(16);
@@ -79,7 +87,8 @@ namespace Galleon
                 while (captain.Health == 100 && Time.timeAsDouble < deadline)
                     yield return null;
                 Require(vessel.Company.ShotsFired == 0 && company.LastShotSide == -side &&
-                    company.ShotsFired >= 2 && source.HitsLanded >= 2 && captain.Health == 50 && captain.IsAtHelm,
+                    company.ShotsFired >= 2 && source.HitsLanded >= 2 && captain.Health == 50 && captain.IsAtHelm &&
+                    !source.IsBoarding && !vessel.IsBoarding,
                     $"navy {broadside}: player at the helm HP 100→{captain.Health}, " +
                     $"navy AI launches {company.ShotsFired}, hull hits {source.HitsLanded}");
             }
@@ -135,8 +144,15 @@ namespace Galleon
                     $"{example}: exterior ray first contacted {first.collider?.name} at " +
                     $"{vessel.transform.InverseTransformPoint(first.point):F4}, expected {colliderName} at {localPoint:F4}");
 
-                // The full ray checks the exterior approach. The live projectile can then resolve its first sweep.
-                yield return CannonShot(source, first.point - direction * .08f, direction);
+                float gunnerDistance = Vector3.Distance(first.point, CannonHurtbox(gunner).ClosestPoint(first.point));
+                float captainDistance = Vector3.Distance(first.point, CannonHurtbox(Crew).ClosestPoint(first.point));
+                Require(gunnerDistance <= RoundShot.InnerRadius &&
+                    (captainHealth == 100 ? captainDistance > RoundShot.OuterRadius :
+                        captainDistance > RoundShot.InnerRadius && captainDistance <= RoundShot.OuterRadius),
+                    $"{example}: exterior contact is {gunnerDistance:F3}m from {gun.name} gunner and " +
+                    $"{captainDistance:F3}m from the captain's occupied helm hurtbox");
+                // Start far enough outside the planking for the sweep to reproduce the measured exterior approach.
+                yield return CannonShot(source, first.point - direction * 2f, direction);
                 Require(gunner.Health == 0 && Crew.Health == captainHealth && Crew.IsAtHelm,
                     $"{example}: {gun.name} gunner/captain HP {gunner.Health}/{Crew.Health}, expected 0/{captainHealth}");
             }
@@ -274,12 +290,12 @@ namespace Galleon
             }
         }
 
-        IEnumerator CannonShot(NavalShip source, Vector3 origin, Vector3 direction)
+        IEnumerator CannonShot(NavalShip source, Vector3 origin, Vector3 direction, CrewDamageTarget gunner = null)
         {
             var round = new GameObject("Acceptance cannon round").AddComponent<RoundShot>();
             round.transform.position = origin;
             // Cancel gravity on the first frame, keeping the independently measured ray contact.
-            round.Launch(source, direction * 42f + Vector3.up * (4f * Step));
+            round.Launch(source, direction * NavalShip.ShotSpeed + Vector3.up * (.5f * NavalShip.ShotDrop * Step), gunner);
             for (int i = 0; round && i < 5; i++) yield return null;
             Require(!round, $"{source.name} projectile was consumed by its normal collision sweep");
         }

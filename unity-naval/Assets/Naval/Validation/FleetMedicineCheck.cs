@@ -1,11 +1,9 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.IO;
 using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
-using UnityEngine.Rendering;
 
 namespace Galleon
 {
@@ -21,6 +19,7 @@ namespace Galleon
         {
             yield return null;
             type = ShipType.Brigantine;
+            yield return OpenDuelSetup();
             Require(game.IsInMenu && game.Menu.CombatButton.isActiveAndEnabled, "combat test is available from the fleet menu");
             Click(game.Menu.CombatButton);
             yield return HoldKeys(3);
@@ -51,11 +50,10 @@ namespace Galleon
                 double startedAt = Time.timeAsDouble;
                 Require(Crew.IsDrinkingMedicine && Crew.Health == 25, "left-click started drinking without immediate healing");
                 yield return PhotographGameCamera("medicine-drinking", withHud: true);
-                var label = game.transform.Find("航海界面/航行界面/CrewWeapon/EquippedWeapon").GetComponent<TMP_Text>();
                 var health = game.transform.Find("航海界面/航行界面/CrewHealth/CrewHealthValue").GetComponent<TMP_Text>();
-                Require(label.isActiveAndEnabled && label.GetParsedText().Contains("正在喝药") &&
+                Require(Crew.IsDrinkingMedicine &&
                     health.isActiveAndEnabled && health.GetParsedText().Replace(" ", "") == "25/100",
-                    "HUD shows drinking in progress and health at 25/100");
+                    "drinking is still in progress and the health HUD shows 25/100");
                 yield return HoldKeys(5, Key.A);
                 Require(Crew.IsDrinkingMedicine && Crew.Health == 25 && Vector3.Distance(start, CrewOnShip) > .20f &&
                     SailorDrawable(bottle), $"the crew moved {Vector3.Distance(start, CrewOnShip):F2} m while drinking and holding the bottle");
@@ -158,7 +156,8 @@ namespace Galleon
             RenderMode previousMode = canvas ? canvas.renderMode : default;
             Camera previousCamera = canvas ? canvas.worldCamera : null;
             float previousDistance = canvas ? canvas.planeDistance : 0f;
-            var target = new RenderTexture(1280, 720, 24, RenderTextureFormat.ARGB32);
+            var target = new RenderTexture(withHud ? Screen.width : 1280, withHud ? Screen.height : 720,
+                24, RenderTextureFormat.ARGB32);
             Texture2D readback = null;
             try
             {
@@ -173,17 +172,11 @@ namespace Galleon
                 }
                 yield return new WaitForEndOfFrame();
                 // A hidden Windows player can skip presenting its frame. Render this camera explicitly.
-                RenderPipeline.SubmitRenderRequest(camera, new RenderPipeline.StandardRequest { destination = target });
-                RenderTexture.active = target;
-                readback = new Texture2D(target.width, target.height, TextureFormat.RGB24, false);
-                readback.ReadPixels(new Rect(0, 0, target.width, target.height), 0, 0, false);
-                readback.Apply(false);
-                var colors = new HashSet<Color32>();
-                var pixels = readback.GetPixels32();
-                for (int i = 0; i < pixels.Length; i += 283) colors.Add(pixels[i]);
+                readback = RenderScreenshot(camera, target);
+                int colors = ScreenshotColors(readback);
                 File.WriteAllBytes(Path.Combine(output, label + ".png"), readback.EncodeToPNG());
-                Require(colors.Count > 30, $"rendered {label} offscreen at {target.width}x{target.height}, sampled colors={colors.Count}");
-                if (bottle) CheckBottleLabel(camera, bottle.bounds, pixels, readback.width, readback.height);
+                Require(colors > 30, $"rendered {label} offscreen at {target.width}x{target.height}, sampled colors={colors}");
+                if (bottle) CheckBottleLabel(camera, bottle.bounds, readback.GetPixels32(), readback.width, readback.height);
             }
             finally
             {

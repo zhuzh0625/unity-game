@@ -1,18 +1,29 @@
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
+using System.Collections.Generic;
 
 namespace Galleon
 {
     public sealed class NavalWorld : MonoBehaviour
     {
         public static Material ShotMaterial { get; private set; }
+        internal static Material HookMaterial { get; private set; }
+        internal static Material RopeMaterial { get; private set; }
         public NavalShip Pirate;
         public NavalShip Navy;
+        internal IReadOnlyList<NavalShip> Ships { get; set; }
+        const int MaxShips = 6;
+        readonly Matrix4x4[] shipFrames = new Matrix4x4[MaxShips];
+        readonly Vector4[] shipBounds = new Vector4[MaxShips];
+        readonly Vector4[] shipState = new Vector4[MaxShips];
         GameObject ocean;
+        Transform islands;
+        readonly List<NavalIsland> shores = new();
+        internal IReadOnlyList<NavalIsland> Islands => shores;
         Camera viewer;
         Material sea, sky, rock;
-        Mesh seaMesh;
+        Mesh seaMesh, fleetSeaMesh;
 
         internal void Initialize(Camera camera, Light sun)
         {
@@ -44,39 +55,55 @@ namespace Galleon
             volume.sharedProfile = Resources.Load<VolumeProfile>("Sea/Daylight");
 
             sea = new Material(Resources.Load<Shader>("Sea/OpenSea"));
-            seaMesh = OceanGrid();
+            seaMesh = OceanGrid(2100f);
             ocean = CreateMesh("Open sea", seaMesh, sea);
             ShotMaterial = Lit(new Color(.15f, .14f, .12f));
+            HookMaterial = Lit(new Color(.44f, .48f, .48f));
+            HookMaterial.SetFloat("_Metallic", .62f);
+            RopeMaterial = Lit(new Color(.58f, .39f, .18f));
             rock = Lit(new Color(.29f, .38f, .36f));
+            islands = new GameObject("Islands").transform;
+            islands.SetParent(transform, false);
             MakeIsland(new Vector3(130, -4, 240), 32, 17, 6);
             MakeIsland(new Vector3(-175, -4, 120), 48, 14, 24);
             MakeIsland(new Vector3(80, -4, -250), 42, 19, 61);
         }
 
+        internal void SetFleetSea(bool fleet)
+        {
+            if (fleet && !fleetSeaMesh) fleetSeaMesh = OceanGrid(4400f);
+            ocean.GetComponent<MeshFilter>().sharedMesh = fleet ? fleetSeaMesh : seaMesh;
+            islands.localScale = fleet ? new Vector3(2.6f, 1f, 2.6f) : Vector3.one;
+            foreach (var shore in shores) shore.RefreshShoreline();
+            Physics.SyncTransforms();
+            viewer.farClipPlane = fleet ? 5000f : 2500f;
+        }
+
         void LateUpdate()
         {
-            if (!Pirate)
+            if (Ships == null || Ships.Count == 0)
             {
                 ocean.transform.position = Vector3.zero;
-                sea.SetVector("_ShipBoundsA", Vector4.zero);
-                sea.SetVector("_ShipBoundsB", Vector4.zero);
-                sea.SetVector("_DeckFlood", Vector4.zero);
+                sea.SetInt("_HullCount", 0);
                 return;
             }
             Vector3 middle = viewer.transform.position;
             ocean.transform.position = new Vector3(Mathf.Floor(middle.x / 30) * 30, 0, Mathf.Floor(middle.z / 30) * 30);
-            sea.SetMatrix("_ShipA", Pirate.transform.worldToLocalMatrix);
-            sea.SetTexture("_ShipWidthsA", Pirate.Rig.SectionTexture);
-            sea.SetVector("_ShipBoundsA", Pirate.Rig.Definition.SectionBounds);
-            if (Navy)
+            int count = 0;
+            for (int i = 0; i < Ships.Count; i++)
             {
-                sea.SetMatrix("_ShipB", Navy.transform.worldToLocalMatrix);
-                sea.SetTexture("_ShipWidthsB", Navy.Rig.SectionTexture);
+                var ship = Ships[i];
+                if (ship.Flooding.IsSunk) continue;
+                bool small = ship.Definition.Type == ShipType.Sloop;
+                sea.SetTexture(small ? "_SloopWidths" : "_BrigWidths", ship.Rig.SectionTexture);
+                shipFrames[count] = ship.transform.worldToLocalMatrix;
+                shipBounds[count] = ship.Definition.SectionBounds;
+                shipState[count++] = new Vector4(small ? 0f : 1f, DeckFlood(ship), 0f, 0f);
             }
-            sea.SetVector("_ShipBoundsB", Navy ? Navy.Rig.Definition.SectionBounds : Vector4.zero);
-            sea.SetVector("_DeckFlood", new Vector4(DeckFlood(Pirate), Navy ? DeckFlood(Navy) : 0f, 0, 0));
-            sea.SetVector("_SectionSpans", new Vector4(Pirate.Definition.Length,
-                Navy ? Navy.Definition.Length : 1f, 0, 0));
+            sea.SetInt("_HullCount", count);
+            sea.SetMatrixArray("_ShipFrames", shipFrames);
+            sea.SetVectorArray("_HullBounds", shipBounds);
+            sea.SetVectorArray("_HullState", shipState);
         }
 
         static float DeckFlood(NavalShip ship) => Mathf.InverseLerp(
@@ -88,7 +115,12 @@ namespace Galleon
             float t = Time.time;
             float wave = .12f * Mathf.Sin(position.x * .12f + position.z * .19f - t * .8f)
                        + .048f * Mathf.Sin(-position.x * .34f + position.z * .17f + t * 1.12f);
-            return wave * (1f - Mathf.Max(Shelter(Pirate, position), Shelter(Navy, position)));
+            float sheltered = 0f;
+            if (Ships != null)
+                for (int i = 0; i < Ships.Count; i++)
+                    if (!Ships[i].Flooding.IsSunk)
+                        sheltered = Mathf.Max(sheltered, Shelter(Ships[i], position));
+            return wave * (1f - sheltered);
         }
 
         static float Shelter(NavalShip vessel, Vector3 position)
@@ -123,7 +155,7 @@ namespace Galleon
             return item;
         }
 
-        static Mesh OceanGrid()
+        static Mesh OceanGrid(float horizon)
         {
             const int count = 97;
             var vertices = new Vector3[count * count];
@@ -139,13 +171,14 @@ namespace Galleon
                 triangles[k++] = n + 1; triangles[k++] = n + count; triangles[k++] = n + count + 1;
             }
             var mesh = new Mesh {name="Sea surface", vertices=vertices, triangles=triangles};
-            mesh.bounds = new Bounds(Vector3.zero, new Vector3(4600, 4, 4600));
+            float span = 2f * (128f + horizon);
+            mesh.bounds = new Bounds(Vector3.zero, new Vector3(span, 4, span));
             return mesh;
 
-            static float Spacing(int i)
+            float Spacing(int i)
             {
                 float t = (i - 48) / 48f;
-                return t * 128f + t * Mathf.Pow(Mathf.Abs(t), 6) * 2100f;
+                return t * 128f + t * Mathf.Pow(Mathf.Abs(t), 6) * horizon;
             }
         }
 
@@ -174,7 +207,12 @@ namespace Galleon
             vertices[vertices.Length - 1] = Vector3.up * height;
             var mesh = new Mesh {name="Rocky islet", vertices=vertices, triangles=triangles.ToArray()};
             mesh.RecalculateNormals();
-            CreateMesh("Islet", mesh, rock).transform.position = position;
+            var island = CreateMesh("Islet", mesh, rock).transform;
+            island.SetParent(islands, false);
+            island.localPosition = position;
+            var shore = island.gameObject.AddComponent<NavalIsland>();
+            shore.Initialize(mesh);
+            shores.Add(shore);
         }
 
         void OnDestroy()
@@ -184,7 +222,10 @@ namespace Galleon
             if (sky) Destroy(sky);
             if (rock) Destroy(rock);
             if (ShotMaterial) Destroy(ShotMaterial);
+            if (HookMaterial) Destroy(HookMaterial);
+            if (RopeMaterial) Destroy(RopeMaterial);
             if (seaMesh) Destroy(seaMesh);
+            if (fleetSeaMesh) Destroy(fleetSeaMesh);
         }
     }
 }

@@ -22,6 +22,13 @@ namespace Galleon
     }
 
     [Serializable]
+    internal sealed class SwivelGunMark
+    {
+        public string name;
+        public Vector3 position, forward, muzzle, muzzleForward;
+    }
+
+    [Serializable]
     internal sealed class ShipMeasurements
     {
         public string sourceModel, sourceSha256;
@@ -31,6 +38,7 @@ namespace Galleon
         public ShipMark spawn, helm;
         public ShipMark[] pumps, guns, inside, outside, repairStands;
         public BoardingLadder[] boardingLadders;
+        public SwivelGunMark[] swivelGuns;
         public Vector3 wheelAxis, pumpAxis;
     }
 

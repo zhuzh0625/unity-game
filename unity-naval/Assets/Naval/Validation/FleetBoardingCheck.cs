@@ -15,7 +15,7 @@ namespace Galleon
             foreach (var choice in new[] { ShipType.Sloop, ShipType.Brigantine })
             {
                 type = choice;
-                Click(game.Menu.GetShipButton(type));
+                yield return SelectDuelShip(type);
                 Click(game.Menu.StartButton);
                 Note("FIXTURE boarding routes ignore stray gunfire and use only the measured moving-ship controls.");
                 using var companyFixture = new AcceptanceCompanyFixture(Ship, game.Navy);
@@ -342,6 +342,7 @@ namespace Galleon
                 yield return HoldKeys(5, swimKey);
                 Require(Crew.IsSwimming && IsPose(animation, "Swim") && SailorOnCamera(body),
                     $"{name} imported R06 Swim is active on the visible sailor after entry");
+                double cycleStart = Time.timeAsDouble;
                 float phase = swim.normalizedTime;
                 Vector3 left = HandRelativeToSpine(spine, leftHand);
                 Vector3 right = HandRelativeToSpine(spine, rightHand);
@@ -358,7 +359,8 @@ namespace Galleon
                     $"{name} half stroke advanced {halfPhase:F2}, hands moved {leftTravel:F2}/{rightTravel:F2} m relative to spine, skin moved {halfSkin:F2} m");
                 yield return Photograph("swimming-opposite-" + type);
 
-                yield return HoldKeys(10, swimKey);
+                // Capturing the half stroke can advance a frame in an offscreen player.
+                while (Time.timeAsDouble - cycleStart < 1.0 - .001) yield return null;
                 float phaseError = Mathf.Abs(Mathf.DeltaAngle(phase * 360f, swim.normalizedTime * 360f)) / 360f;
                 float loopSkin = SailorVertexTravel(body, baked, skin);
                 Require(Crew.IsSwimming && phaseError < .04f && loopSkin < .09f &&

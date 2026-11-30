@@ -16,6 +16,61 @@ namespace Galleon
         Vector3 airDirection;
         BoardingLadder ladder, releasedLadder;
         float climbDistance, climbLane;
+        NavalShip vaultDeck;
+        Vector3 vaultFrom, vaultTo;
+        float vaultPhase;
+
+        internal static Vector3 CrossingPoint(Vector3 a, Vector3 b, float t) =>
+            Vector3.Lerp(a, b, t) + Vector3.up * (4f * t * (1f - t) * 1.35f);
+
+        bool TickBoardingCrossing(CrewCommand command, float dt)
+        {
+            if (!vaultDeck)
+            {
+                if (occupied || movement != Movement.Deck || command.Move.sqrMagnitude < .01f ||
+                    !ship.BoardingAlongside || !ship.Company.TryBoardingPassage(out var rail) ||
+                    (transform.localPosition - rail).sqrMagnitude > .86f * .86f) return false;
+                var other = ship.BoardingOpponent;
+                if (!other || !other.Company.TryBoardingPassage(out vaultTo)) return false;
+                Vector3 toward = other.transform.TransformPoint(vaultTo) - transform.position;
+                if (Vector3.Dot(ship.transform.TransformDirection(MoveDirection(command.Move)),
+                    Vector3.ProjectOnPlane(toward, ship.transform.up).normalized) < .55f) return false;
+                vaultDeck = other;
+                vaultFrom = transform.localPosition;
+                vaultPhase = 0f;
+                motor.enabled = false;
+            }
+            Vector3 a = ship.transform.TransformPoint(vaultFrom), b = vaultDeck.transform.TransformPoint(vaultTo);
+            if (!ship.BoardingAlongside || ship.BoardingOpponent != vaultDeck)
+                vaultPhase = vaultPhase < .5f || vaultDeck.Flooding.IsSunk ? 0f : 1f;
+            else vaultPhase = Mathf.Min(1f, vaultPhase + RunSpeed * dt / Mathf.Max(.5f, Vector3.Distance(a, b)));
+            transform.position = CrossingPoint(a, b, vaultPhase);
+            var heading = ship.transform.InverseTransformDirection(b - a);
+            sailor.Face(Mathf.Atan2(heading.x, heading.z) * Mathf.Rad2Deg, false, dt);
+            stride = Mathf.Repeat(stride + RunSpeed * dt / 1.6f, 1f);
+            sailor.Pose("Run", stride, dt);
+            Prompt = "正在翻越船舷";
+            if (vaultPhase > 0f && vaultPhase < 1f) return true;
+            if (vaultPhase >= 1f) { ChangeFrame(vaultDeck); BindShip(vaultDeck); }
+            vaultDeck = null;
+            verticalSpeed = 0f;
+            motor.enabled = true;
+            Prompt = "";
+            return true;
+        }
+
+        // A free jump that lands away from the rail passage also belongs to the deck supporting it.
+        void BindLandingDeck()
+        {
+            if (!ship.BoardingAlongside || movement != Movement.Deck) return;
+            Vector3 up = ship.transform.up;
+            if (!Physics.Raycast(transform.position + up * .18f, -up, out var hit, .38f, WorldMask,
+                QueryTriggerInteraction.Ignore)) return;
+            var deck = hit.collider.GetComponentInParent<NavalShip>();
+            if (!deck || deck != ship.BoardingOpponent) return;
+            ChangeFrame(deck);
+            BindShip(deck);
+        }
 
         // Distance increases from the lowest outside rung, over the solid cap, down to the deck.
         // A lane of -1 or +1 follows a physical tread edge, including where the inner steps narrow.
@@ -113,6 +168,7 @@ namespace Galleon
 
         void EnterSea()
         {
+            vaultDeck = null;
             if (occupied) Leave();
             SetWeapon(CrewWeapon.None);
             motor.enabled = false;
@@ -131,15 +187,27 @@ namespace Galleon
             Physics.SyncTransforms();
         }
 
+        internal void HandleFleetSinking(NavalShip sunk)
+        {
+            if (!sunk || !transform.IsChildOf(sunk.transform)) return;
+            if (!IsDead)
+            {
+                EnterSea();
+                sailor.Swim(0f, 1f);
+                return;
+            }
+            ChangeFrame(null);
+            floatingBody = true;
+            FloatBody();
+        }
+
         void Swim(CrewCommand command, float dt)
         {
             Vector3 direction = MoveDirection(command.Move);
             Vector3 position = transform.position;
             Vector3 next = position + direction * (SwimSpeed * dt);
             next.y = WaterHeight(next);
-            ClearHull(homeShip, ref next);
-            NavalShip other = sea ? sea.Navy : null;
-            if (other != homeShip) ClearHull(other, ref next);
+            ClearOtherHulls(ref next);
             motor.Move(next - position);
             if (direction.sqrMagnitude > .001f)
                 sailor.Face(Mathf.Atan2(direction.x, direction.z) * Mathf.Rad2Deg, false, dt);
@@ -149,10 +217,22 @@ namespace Galleon
             TryCatchLadder(direction, dt);
         }
 
+        void ClearOtherHulls(ref Vector3 position)
+        {
+            var fleet = homeShip.FleetShips;
+            if (fleet != null)
+            {
+                for (int i = 0; i < fleet.Count; i++) ClearHull(fleet[i], ref position);
+                return;
+            }
+            ClearHull(homeShip, ref position);
+            if (sea && sea.Navy != homeShip) ClearHull(sea.Navy, ref position);
+        }
+
         // A moving hull can sweep into a stationary swimmer between controller moves.
         static void ClearHull(NavalShip vessel, ref Vector3 position)
         {
-            if (!vessel) return;
+            if (!vessel || vessel.Flooding.IsSunk) return;
             Vector3 local = vessel.transform.InverseTransformPoint(position);
             if (local.z < 0f || local.z > vessel.Definition.Length) return;
             float width = vessel.Definition.HalfBreadth(local.z, local.y);
@@ -173,8 +253,17 @@ namespace Galleon
             BoardingLadder nearest = null;
             float best = float.PositiveInfinity;
             var worldDirection = transform.TransformDirection(direction);
-            FindLadder(homeShip, worldDirection, ref best, ref owner, ref nearest);
-            if (sea && sea.Navy != homeShip) FindLadder(sea.Navy, worldDirection, ref best, ref owner, ref nearest);
+            var fleet = homeShip.FleetShips;
+            if (fleet != null)
+            {
+                for (int i = 0; i < fleet.Count; i++)
+                    FindLadder(fleet[i], worldDirection, ref best, ref owner, ref nearest);
+            }
+            else
+            {
+                FindLadder(homeShip, worldDirection, ref best, ref owner, ref nearest);
+                if (sea && sea.Navy != homeShip) FindLadder(sea.Navy, worldDirection, ref best, ref owner, ref nearest);
+            }
             if (nearest == null) return false;
             Vector3 foot = owner.transform.InverseTransformPoint(transform.position);
             var path = new LadderPath(nearest);

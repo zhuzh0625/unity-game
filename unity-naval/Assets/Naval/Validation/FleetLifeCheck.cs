@@ -22,7 +22,7 @@ namespace Galleon
             foreach (var choice in new[] { ShipType.Sloop, ShipType.Brigantine })
             {
                 type = choice;
-                Click(game.Menu.GetShipButton(type));
+                yield return SelectDuelShip(type);
                 Click(game.Menu.StartButton);
                 Note("FIXTURE use a calibrated outer-ring impact for partial injury and a direct enemy shot for the fatal hit.");
                 using var companyFixture = new AcceptanceCompanyFixture(Ship, game.Navy);

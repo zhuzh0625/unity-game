@@ -1,5 +1,7 @@
 using UnityEngine;
 using UnityEngine.Pool;
+using System.Collections;
+using System.Collections.Generic;
 
 namespace Galleon
 {
@@ -8,10 +10,10 @@ namespace Galleon
     {
         internal const float MaxGunYaw = 30f;
         internal const float MinGunPitch = -15f;
-        internal const float MaxGunPitch = 35f;
+        internal const float MaxGunPitch = 6f;
         internal const float MaxShotRange = 500f;
-        internal const float ShotSpeed = 70.7f;
-        internal const float ShotDrop = 8f;
+        internal const float ShotSpeed = 180f;
+        internal const float ShotDrop = 12f;
         internal const float ShotSpawnOffset = 1.4f;
 
         public ShipDefinition Definition { get; private set; }
@@ -22,10 +24,35 @@ namespace Galleon
         public int SailStep { get; private set; }
         public bool Anchored => SailStep == 0;
         public float Speed { get; private set; }
+        internal Vector3 ShotCarryVelocity => transform.forward * Speed;
         public float Rudder { get; private set; }
         public float Course { get; private set; }
         public bool IsPirate { get; private set; }
+        internal IReadOnlyList<NavalShip> FleetShips { get; set; }
+        internal bool IsFleetShip => FleetShips != null;
+        internal event System.Action<NavalShip> FleetSunk;
+        internal Vector3 SpawnCentre { get; private set; }
+        float spawnHeading;
+        internal double FleetRespawnAt { get; private set; }
+        const float SinkDuration = 6f;
+        readonly List<Collider> sinkingColliders = new();
+        Coroutine descent;
+        internal float RespawnSecondsRemaining => IsFleetShip && Flooding.IsSunk
+            ? Mathf.Max(0f, (float)(FleetRespawnAt - Time.timeAsDouble)) : 0f;
         public int HitsLanded { get; private set; }
+        internal int EnemyCrewKills
+        {
+            get
+            {
+                int total = 0;
+                foreach (var sailor in scoringCrew) total += sailor.Kills;
+                return total;
+            }
+        }
+        internal int FleetNumber { get; set; } = 1;
+        readonly List<SailorScore> scoringCrew = new();
+        internal IReadOnlyList<SailorScore> ScoringCrew => scoringCrew;
+        internal void RegisterSailor(SailorScore score) => scoringCrew.Add(score);
         public float Draft
         {
             get
@@ -49,20 +76,24 @@ namespace Galleon
         {
             Definition = ShipDefinition.For(type);
             IsPirate = pirate;
+            SpawnCentre = centreAtSea;
+            spawnHeading = course;
             wavePhase = pirate ? 0f : 2.2f;
             PlaceAtSea(centreAtSea, course, 0f);
             Rig = GalleonRig.Create(transform, pirate, Definition);
             footprint = HullFootprint.For(Rig);
+            shorelineWorld = GetComponentInParent<NavalWorld>();
             loaded = new bool[Rig.Guns.Length];
             Flooding = gameObject.AddComponent<HullFlooding>();
             Flooding.Initialize(Rig);
             Flooding.Sunk += SettleOnSinking;
+            ReloadGrapple();
             Rig.SetSail(sailDisplay);
         }
 
         public void SetHelm(float input)
         {
-            if (!Flooding.IsSunk) requestedHelm = Mathf.Clamp(input, -1f, 1f);
+            if (!Flooding.IsSunk && !IsBoarding) requestedHelm = Mathf.Clamp(input, -1f, 1f);
         }
 
         public void ChangeSail(int direction)
@@ -72,7 +103,7 @@ namespace Galleon
 
         internal void SetSailStep(int step)
         {
-            if (!Flooding.IsSunk) SailStep = Mathf.Clamp(step, 0, 2);
+            if (!Flooding.IsSunk && !IsBoarding) SailStep = Mathf.Clamp(step, 0, 2);
         }
 
         bool HasGun(int index) => loaded != null && index >= 0 && index < loaded.Length && Rig.Guns[index];
@@ -84,10 +115,15 @@ namespace Galleon
             return HasGun(index) && Flooding.WaterHeight >= Rig.transform.InverseTransformPoint(Rig.Guns[index].position).y;
         }
 
-        public void Load(int index)
+        public void Load(int index) => Load(index, null);
+
+        internal void Load(int index, CrewDamageTarget operatorCrew)
         {
-            if (HasGun(index) && !Flooding.IsSunk && !IsGunSubmerged(index))
+            if (HasGun(index) && !loaded[index] && !Flooding.IsSunk && !IsGunSubmerged(index))
+            {
                 loaded[index] = true;
+                operatorCrew?.Score?.AddPoints(50);
+            }
         }
 
         public static Vector3 ShotDirection(Transform gun, float yaw, float pitch)
@@ -95,6 +131,40 @@ namespace Galleon
             Vector3 lateral = Quaternion.AngleAxis(Mathf.Clamp(yaw, -MaxGunYaw, MaxGunYaw), gun.up) * gun.forward;
             return Quaternion.AngleAxis(-Mathf.Clamp(pitch, MinGunPitch, MaxGunPitch), Vector3.Cross(gun.up, lateral).normalized) * lateral;
         }
+
+        internal static bool IsWithinShotRange(Vector3 origin, Vector3 point)
+        {
+            double x = (double)point.x - origin.x, z = (double)point.z - origin.z;
+            return x * x + z * z <= MaxShotRange * MaxShotRange;
+        }
+
+        internal static bool TryGetShotRangeTime(Vector3 origin, Vector3 start, Vector3 velocity,
+            float range, float maxTime, out float time)
+        {
+            time = 0f;
+            double x = (double)start.x - origin.x, z = (double)start.z - origin.z;
+            double remaining = (double)range * range - x * x - z * z;
+            if (remaining <= 0d) return true;
+
+            double vx = velocity.x, vz = velocity.z;
+            double speedSquared = vx * vx + vz * vz;
+            double along = x * vx + z * vz;
+            if (speedSquared == 0d || maxTime * (2d * along + speedSquared * maxTime) < remaining) return false;
+
+            // The spawn offset and the firing ship's motion can point along different axes.
+            // Intersect the horizontal trajectory with the circle centred on the original gun position.
+            time = (float)((System.Math.Sqrt(along * along + speedSquared * remaining) - along) / speedSquared);
+            return true;
+        }
+
+        internal void GetShotLaunch(Vector3 gunPosition, Vector3 direction, out Vector3 start, out Vector3 velocity)
+        {
+            start = gunPosition + direction * ShotSpawnOffset;
+            velocity = direction * ShotSpeed + ShotCarryVelocity;
+        }
+
+        internal static Vector3 ShotDisplacement(Vector3 velocity, float dt) =>
+            velocity * dt + Vector3.down * (.5f * ShotDrop * dt * dt);
 
         internal Vector3 GunSightPosition(Transform gun, Vector3 direction)
         {
@@ -118,20 +188,25 @@ namespace Galleon
         }
 
         public bool Fire(int index, float yawDegrees, float pitchDegrees, CrewDamageTarget gunner = null)
+            => Fire(index, yawDegrees, pitchDegrees, gunner, null);
+
+        internal bool Fire(int index, float yawDegrees, float pitchDegrees, CrewDamageTarget gunner, CannonShotFeedback feedback)
         {
             if (!IsLoaded(index) || Flooding.IsSunk || IsGunSubmerged(index)) return false;
             Transform gun = Rig.Guns[index];
             Vector3 direction = ShotDirection(gun, yawDegrees, pitchDegrees);
+            Vector3 origin = gun.position;
+            GetShotLaunch(origin, direction, out var start, out var velocity);
             loaded[index] = false;
             GameObject ball = GameObject.CreatePrimitive(PrimitiveType.Sphere);
             ball.name = "Round shot";
-            ball.transform.position = gun.position + direction * ShotSpawnOffset;
+            ball.transform.position = start;
             ball.transform.localScale = Vector3.one * .32f;
             ball.GetComponent<Collider>().enabled = false;
             ball.GetComponent<MeshRenderer>().sharedMaterial = NavalWorld.ShotMaterial;
-            ball.AddComponent<RoundShot>().Launch(this, direction * ShotSpeed + transform.forward * Speed, gunner, gun.position);
-            NavalAudio.Effect(NavalSound.Cannon, gun.position, this);
+            NavalAudio.Effect(NavalSound.Cannon, origin, this);
             NavalAudio.Voice(gunner, SailorLine.Attack);
+            ball.AddComponent<RoundShot>().Launch(this, velocity, gunner, origin, feedback);
             return true;
         }
 
@@ -165,15 +240,81 @@ namespace Galleon
 
         void SettleOnSinking()
         {
+            NavalAudio.ShipSunk(this);
+            RetireGrapple();
             Speed = driveSpeed = Rudder = requestedHelm = 0f;
             ApplyPose(Time.time);
             Rig.SetWheel(0f);
+            if (IsFleetShip)
+            {
+                FleetRespawnAt = Time.timeAsDouble + 10;
+                FleetSunk?.Invoke(this);
+                foreach (var mate in Company.Mates) mate.gameObject.SetActive(false);
+            }
+
+            // Survivors have left the deck. The wreck is visible, but cannot catch a swimmer or a shot.
+            Rig.GetComponentsInChildren(false, sinkingColliders);
+            sinkingColliders.RemoveAll(collider => !collider.enabled);
+            foreach (var collider in sinkingColliders) collider.enabled = false;
+            descent = StartCoroutine(SinkBelowSurface());
+        }
+
+        IEnumerator SinkBelowSurface()
+        {
+            Vector3 start = transform.position;
+            float highest = start.y;
+            foreach (var part in Rig.GetComponentsInChildren<Renderer>())
+                if (part.enabled) highest = Mathf.Max(highest, part.bounds.max.y);
+            // End with even the highest flag a metre below mean sea level, beneath the wave troughs.
+            float distance = Mathf.Max(0f, highest + 1f);
+            var game = GetComponentInParent<NavalGame>();
+            float elapsed = 0f;
+            while (elapsed < SinkDuration)
+            {
+                yield return null;
+                // The outcome freezes combat. Let the wreck finish moving behind the result panel.
+                elapsed += game && game.IsGameOver ? Time.unscaledDeltaTime : Time.deltaTime;
+                transform.position = start + Vector3.down * Mathf.SmoothStep(0f, distance, elapsed / SinkDuration);
+            }
+            Rig.gameObject.SetActive(false);
+            descent = null;
+        }
+
+        internal void RespawnAtBerth()
+        {
+            if (descent != null)
+            {
+                StopCoroutine(descent);
+                descent = null;
+            }
+            Flooding.ResetForLaunch();
+            ReloadGrapple();
+            SailStep = 0;
+            sailDisplay = 0f;
+            System.Array.Clear(loaded, 0, loaded.Length);
+            PlaceAtSea(SpawnCentre, spawnHeading);
+            Rig.SetSail(0f);
+            Rig.SetWheel(0f);
+            foreach (var collider in sinkingColliders) collider.enabled = true;
+            sinkingColliders.Clear();
+            Rig.gameObject.SetActive(true);
+            foreach (var mate in Company.Mates) mate.gameObject.SetActive(true);
+            Physics.SyncTransforms();
+            Company.ResetFleetOrders();
         }
 
         void OnDestroy()
         {
             if (Flooding) Flooding.Sunk -= SettleOnSinking;
         }
+    }
+
+    internal enum CannonShotResult { EnemyShip, FriendlyShip, Miss }
+
+    // The gunner holds this shot's result only while reloading at the same post.
+    internal sealed class CannonShotFeedback
+    {
+        internal CannonShotResult? Result;
     }
 
     public sealed class RoundShot : MonoBehaviour
@@ -187,26 +328,44 @@ namespace Galleon
         const float BoundaryTolerance = .00001f;
         NavalShip source;
         CrewDamageTarget gunner;
+        SailorScore gunnerScore;
+        CannonShotFeedback feedback;
         NavalWorld world;
         Vector3 velocity;
-        Vector2 rangeOrigin;
+        Vector3 rangeOrigin;
         float age;
-        bool firingPirate, splashed;
+        bool firingPirate, splashed, finished;
 
-        internal void Launch(NavalShip ship, Vector3 initialVelocity, CrewDamageTarget gunner = null, Vector3? gunPosition = null)
+        internal void Launch(NavalShip ship, Vector3 initialVelocity, CrewDamageTarget gunner = null,
+            Vector3? gunPosition = null, CannonShotFeedback feedback = null)
         {
             source = ship;
             this.gunner = gunner;
+            this.feedback = feedback;
+            gunnerScore = gunner ? gunner.Score : null;
             world = ship.GetComponentInParent<NavalWorld>();
             NavalShip allegiance = gunner ? gunner.AllegianceShip : null;
             firingPirate = allegiance ? allegiance.IsPirate : ship.IsPirate;
             velocity = initialVelocity;
-            Vector3 origin = gunPosition ?? transform.position;
-            rangeOrigin = new Vector2(origin.x, origin.z);
+            rangeOrigin = gunPosition ?? transform.position;
+            // The visible ball spawns outside the gunport. A nearby bank can intersect that short segment.
+            if (world && gunPosition.HasValue)
+            {
+                Vector3 barrel = transform.position - rangeOrigin;
+                var ray = new Ray(rangeOrigin, barrel.normalized);
+                foreach (var island in world.Islands)
+                    if (island.Surface.Raycast(ray, out var hit, barrel.magnitude))
+                    {
+                        transform.position = hit.point;
+                        FinishMiss();
+                        return;
+                    }
+            }
         }
 
         void Update()
         {
+            if (finished) return;
             // Returning to the fleet retires both the ships and their airborne rounds.
             if (!source || !source.gameObject.activeInHierarchy)
             {
@@ -216,15 +375,11 @@ namespace Galleon
             float dt = Time.deltaTime;
             if (dt <= 0f) return;
             Vector3 start = transform.position;
-            Vector2 fromGun = new Vector2(start.x, start.z) - rangeOrigin;
-            Vector2 next = fromGun + new Vector2(velocity.x, velocity.z) * dt;
-            bool endOfRange = next.sqrMagnitude >= NavalShip.MaxShotRange * NavalShip.MaxShotRange;
-            // Clip the last frame before its collision query, including a shot from a moving ship.
-            if (endOfRange)
-                dt *= Mathf.InverseLerp(fromGun.magnitude, next.magnitude, NavalShip.MaxShotRange);
-            Vector3 down = Vector3.down * NavalShip.ShotDrop;
-            Vector3 displacement = velocity * dt + down * (.5f * dt * dt);
-            velocity += down * dt;
+            bool endOfRange = NavalShip.TryGetShotRangeTime(rangeOrigin, start, velocity, NavalShip.MaxShotRange,
+                dt, out float rangeTime);
+            if (endOfRange) dt = rangeTime;
+            Vector3 displacement = NavalShip.ShotDisplacement(velocity, dt);
+            velocity += Vector3.down * (NavalShip.ShotDrop * dt);
             float distance = displacement.magnitude;
             if (distance > 0f)
             {
@@ -232,6 +387,15 @@ namespace Galleon
                 System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
                 foreach (var hit in hits)
                 {
+                    // The cast uses float metres. Check the actual contact before applying damage.
+                    if (!NavalShip.IsWithinShotRange(rangeOrigin, hit.point)) continue;
+                    if (hit.collider.TryGetComponent<NavalIsland>(out _))
+                    {
+                        PlayWaterEntry(start, hit.point);
+                        transform.position = hit.point;
+                        FinishMiss();
+                        return;
+                    }
                     NavalShip struckShip = null;
                     var crew = hit.collider.GetComponentInParent<CrewDamageTarget>();
                     if (crew)
@@ -247,15 +411,26 @@ namespace Galleon
                     }
 
                     PlayWaterEntry(start, hit.point);
-                    SailorLine result = DamageCrewAt(hit.point, gunner, firingPirate);
+                    // Boarders and swimmers keep their home allegiance. Only the deck actually struck earns a ship hit.
+                    NavalShip hitShip = struckShip ? struckShip : crew.GetComponentInParent<NavalShip>();
+                    bool boardingHit = ThirdPartyBoardingHit(source, hitShip);
+                    if (!boardingHit) ScoreShipContact(hitShip);
+                    if (struckShip && !NavalAudio.IsOtherFriendly(source))
+                        NavalAudio.Effect(NavalSound.HullHit, hit.point, struckShip);
+                    if ((!hitShip || !hitShip.IsBoarding) &&
+                        NavalSettings.IsProtected(firingPirate, struckShip ? struckShip : crew.AllegianceShip))
+                    {
+                        Finish(null, hitShip);
+                        return;
+                    }
+                    SailorLine result = DamageCrewAt(hit.point, gunner, firingPirate, source, boardingHit);
                     if (struckShip)
                     {
-                        NavalAudio.Effect(NavalSound.HullHit, hit.point, struckShip);
                         // A real hull strike can land even with every breach site occupied.
                         if (struckShip.Flooding.Hit(hit.point, hit.normal)) source.RegisterHit();
                         if (result == SailorLine.Miss && struckShip.IsPirate != firingPirate) result = SailorLine.Hit;
                     }
-                    Finish(result);
+                    Finish(result, hitShip);
                     return;
                 }
             }
@@ -263,7 +438,28 @@ namespace Galleon
             PlayWaterEntry(start, transform.position);
             age += dt;
             if (endOfRange || transform.position.y < -MaxUnderwaterDepth || age >= MaxFlightSeconds)
-                Finish(SailorLine.Miss);
+                FinishMiss();
+        }
+
+        void ScoreShipContact(NavalShip target)
+        {
+            if (gunnerScore == null || !target) return;
+            if (target.IsPirate == firingPirate)
+            {
+                gunnerScore.AddPoints(-100);
+                return;
+            }
+            gunnerScore.AddPoints(100);
+            if (source.IsPirate != firingPirate) return;
+            foreach (var sailor in source.ScoringCrew)
+                if (sailor != gunnerScore)
+                    sailor.AddPoints(sailor.Member == source.Company.Captain ? 20 : 10);
+        }
+
+        void FinishMiss()
+        {
+            gunnerScore?.AddPoints(-20);
+            Finish(SailorLine.Miss);
         }
 
         void PlayWaterEntry(Vector3 start, Vector3 end)
@@ -280,16 +476,24 @@ namespace Galleon
 
         float SurfaceHeight(Vector3 point) => world ? world.SurfaceHeight(point) : 0f;
 
-        void Finish(SailorLine result)
+        void Finish(SailorLine? result, NavalShip hitShip = null)
         {
-            if (gunner && gunner.isActiveAndEnabled && gunner.Health > 0)
-                NavalAudio.Voice(gunner, result);
+            finished = true;
+            if (feedback != null)
+                feedback.Result = !hitShip ? CannonShotResult.Miss
+                    : hitShip.IsPirate == firingPirate ? CannonShotResult.FriendlyShip : CannonShotResult.EnemyShip;
+            if (result.HasValue && gunner && gunner.isActiveAndEnabled && gunner.Health > 0)
+                NavalAudio.Voice(gunner, result.Value);
             Destroy(gameObject);
         }
 
         internal static void DamageCrewAt(Vector3 impactPoint) => DamageCrewAt(impactPoint, null, null);
 
-        static SailorLine DamageCrewAt(Vector3 impactPoint, CrewDamageTarget gunner, bool? firingPirate)
+        static bool ThirdPartyBoardingHit(NavalShip firingShip, NavalShip deck) =>
+            deck && deck.IsBoarding && deck != firingShip && deck.BoardingOpponent != firingShip;
+
+        static SailorLine DamageCrewAt(Vector3 impactPoint, CrewDamageTarget gunner, bool? firingPirate,
+            NavalShip firingShip = null, bool boardingHit = false)
         {
             using var lease = DictionaryPool<CrewDamageTarget, int>.Get(out var victims);
             var bodies = Physics.OverlapSphere(impactPoint, OuterRadius + BoundaryTolerance,
@@ -312,7 +516,8 @@ namespace Galleon
             {
                 CrewDamageTarget target = victim.Key;
                 int previous = target.Health;
-                target.TakeWeaponDamage(victim.Value, gunner, CrewKillWeapon.Cannon);
+                bool suppressPoints = boardingHit || ThirdPartyBoardingHit(firingShip, target.GetComponentInParent<NavalShip>());
+                target.TakeWeaponDamage(victim.Value, gunner, CrewKillWeapon.Cannon, firingPirate, suppressPoints);
                 NavalShip allegiance = target.AllegianceShip;
                 if (!firingPirate.HasValue || (allegiance && allegiance.IsPirate == firingPirate.Value) ||
                     target.Health >= previous) continue;

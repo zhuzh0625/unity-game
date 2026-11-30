@@ -7,20 +7,21 @@ using UnityEngine;
 
 namespace Galleon
 {
-    public sealed class NavalAudioCheck : MonoBehaviour
+    public sealed partial class NavalAudioCheck : MonoBehaviour
     {
         const float Step = 1f / 60f;
         const string Sea = "01-sea-loop", Gulls = "02-seagulls", Cannon = "03-cannon-fire";
         const string HullHit = "04-cannonball-hull-hit", Collision = "05-ship-collision";
         const string Pistol = "06-flintlock-pistol", Cutlass = "07-cutlass-swing";
         const string Medicine = "08-drink-medicine", Repair = "09-hull-repair", Splash = "10-cannon-splash";
-        static readonly int PlayVoiceSeed = Enumerable.Range(0, 1000).First(seed => NextVoiceRoll(seed) == 0);
-        static readonly int SkipVoiceSeed = Enumerable.Range(0, 1000).First(seed => NextVoiceRoll(seed) == 1);
+        // Bracket the 1-in-5 cutoff so either neighboring denominator fails the playback checks.
+        internal static readonly int PlayVoiceSeed = FindVoiceSeed(1d / 6, 1d / 5);
+        static readonly int SkipVoiceSeed = FindVoiceSeed(1d / 5, 1d / 4);
         static readonly int OtherSkipVoiceSeed = Enumerable.Range(0, 1000).First(seed => NextVoiceRoll(seed) == 2);
         static readonly int PlayThenSkipSeed = Enumerable.Range(0, 10000).First(seed =>
         {
             var random = new System.Random(seed);
-            return random.Next(3) == 0 && Enumerable.Range(0, 6).All(_ => random.Next(3) != 0);
+            return random.Next(5) == 0 && Enumerable.Range(0, 6).All(_ => random.Next(5) != 0);
         });
         readonly float[] outputSamples = new float[1024];
         NavalGame game;
@@ -67,12 +68,17 @@ namespace Galleon
 
         IEnumerator Run()
         {
+            using var preferences = new NavalSettings.IsolatedPreferences();
             yield return null;
             voyageAudio = game.GetComponent<NavalAudio>();
-            Require(voyageAudio && game.IsInMenu && Sources().All(source => !source.isPlaying),
-                "fleet menu begins without playing voyage audio");
+            Require(voyageAudio && FindObjectsByType<NavalAudio>(FindObjectsSortMode.None).Length == 1,
+                "the game has one naval audio manager");
             CheckResources();
+            yield return WaitFor(MenuMusicOnly, "fleet menu plays only the looping menu music");
+            yield return WaitFor(() => HasOutput(Playing(MenuMusic)), "menu music produced audio samples");
+            yield return CheckSettingsMenu();
             int sourceCount = Sources().Length;
+            CheckV2Gain(Playing(MenuMusic), "menu music");
 
             foreach (ShipType type in Enum.GetValues(typeof(ShipType)))
             {
@@ -90,8 +96,9 @@ namespace Galleon
                     Require(combined.Length == 3 && combined.Max() - combined.Min() <= 1,
                         $"{type} combined roster was balanced across all three voices");
                     yield return WaitFor(() => Playing(Sea), "voyage started the sea loop");
-                    Require(Playing(Sea).loop && Playing(Sea).spatialBlend == 0f && !Playing(Gulls),
-                        "nonpositional sea loops and gulls do not start immediately");
+                    Require(Playing(Sea).loop && Playing(Sea).spatialBlend == 0f && !Playing(Gulls) &&
+                        !Playing(MenuMusic) && !Playing(VictoryMusic) && !Playing(DefeatMusic),
+                        "nonpositional sea loops while gulls and music stay silent at launch");
                     if (type == ShipType.Sloop)
                     {
                         yield return CheckPauseAndGulls();
@@ -109,10 +116,15 @@ namespace Galleon
                         $"{type} retained each actor's assigned voice during play");
                 }
                 game.ReturnToMenu();
-                yield return WaitFor(() => Sources().All(source => !source.isPlaying),
-                    $"{type} return to menu stopped voyage sources");
+                yield return WaitFor(MenuMusicOnly, $"{type} return to menu restored only menu music");
             }
             yield return CheckCrewActions();
+            yield return CheckFriendlyFire();
+            yield return WaitFor(MenuMusicOnly, "leaving the friendly fire match restored only menu music");
+            yield return CheckV2FleetAudio();
+            yield return CheckV2Result(true);
+            yield return CheckV2Result(false);
+            yield return CheckAbandonedResultAudio();
             Require(Sources().Length == sourceCount, "returning after repeated voyages and actions left the original source pool");
         }
 
@@ -122,16 +134,23 @@ namespace Galleon
             foreach (string effect in effects) CheckClip(effect, effect == Sea || effect == Gulls);
             foreach (string category in new[] { "attack", "hit", "kill", "miss", "death" })
                 for (int voice = 1; voice <= 3; voice++) CheckClip($"voices/{category}-{voice}", false);
+            foreach (string music in new[] { MenuMusic, VictoryMusic, DefeatMusic })
+                CheckClip($"Music/{music}", true, AudioClipLoadType.Streaming);
+            CheckClip($"Events/{HookImpact}", false);
+            CheckClip($"Events/{EnemySinking}", true);
+            CheckClip($"Events/{FriendlySinking}", true);
             Require(FindObjectsByType<AudioListener>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)
                     .Count(listener => listener.enabled) == 1,
                 "there is one active AudioListener");
         }
 
-        void CheckClip(string name, bool ambience)
+        void CheckClip(string name, bool stereo, AudioClipLoadType? loadType = null)
         {
             var clip = Resources.Load<AudioClip>("NavalAudio/" + name);
-            Require(clip && clip.samples > 0 && clip.frequency == 48000 && clip.channels == (ambience ? 2 : 1),
-                $"packaged {name} is a nonempty 48 kHz {(ambience ? "stereo" : "mono")} clip");
+            Require(clip && clip.samples > 0 && clip.frequency == 48000 && clip.channels == (stereo ? 2 : 1) &&
+                (!loadType.HasValue || clip.loadType == loadType.Value),
+                $"packaged {name} is a nonempty 48 kHz {(stereo ? "stereo" : "mono")} clip" +
+                (loadType.HasValue ? $" with {loadType.Value} loading" : ""));
         }
 
         Dictionary<CrewDamageTarget, int> Roster(NavalShip ship)
@@ -168,7 +187,13 @@ namespace Galleon
             Require(!Playing(Gulls).loop, "gull calls are an intermittent clip");
         }
 
-        static int NextVoiceRoll(int seed) => new System.Random(seed).Next(3);
+        static int NextVoiceRoll(int seed) => new System.Random(seed).Next(5);
+
+        static int FindVoiceSeed(double lower, double upper) => Enumerable.Range(0, 1000).First(seed =>
+        {
+            double draw = new System.Random(seed).NextDouble();
+            return draw >= lower && draw < upper;
+        });
 
         void SeedVoice(bool plays) => voyageAudio.SetVoiceSeed(plays ? PlayVoiceSeed : SkipVoiceSeed);
 
@@ -233,8 +258,11 @@ namespace Galleon
                 var shot = Launch(source, index, gunner);
                 CheckVoiceRoll("attack", gunner, first);
                 if (first)
+                {
                     Require(Playing(Voice("attack", gunner)).spatialBlend > .9f,
                         "the first friendly voice used the unchanged draw after the enemy actions and was positional");
+                    CheckVolumeGroups(Playing(Voice("attack", gunner)));
+                }
                 // The first hit takes the next draw from the same sequence as the preceding attack.
                 if (!first) SeedVoice(true);
                 int previousHits = source.HitsLanded;
@@ -408,8 +436,7 @@ namespace Galleon
             yield return WaitFor(() => !crew.IsDead && crew.Health == 100, "captain respawned through the gameplay timer", 14f);
             Require(crew.VoiceIndex == voice, "respawn held the exact same captain voice assignment");
             game.ReturnToMenu();
-            yield return WaitFor(() => Sources().All(source => !source.isPlaying),
-                "training return to menu removed every remaining source from playback");
+            yield return WaitFor(MenuMusicOnly, "training return to menu restored only menu music");
         }
 
         void Tick(CrewCommand command = default) => game.Crew.Tick(command, Step);

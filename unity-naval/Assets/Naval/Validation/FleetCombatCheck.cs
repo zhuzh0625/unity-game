@@ -24,6 +24,7 @@ namespace Galleon
         {
             yield return null;
             type = ShipType.Brigantine;
+            yield return OpenDuelSetup();
             Require(game.IsInMenu && game.Menu.CombatButton.isActiveAndEnabled, "fleet menu shows the combat test button");
             yield return Photograph("combat-menu");
             Click(game.Menu.CombatButton);
@@ -41,10 +42,12 @@ namespace Galleon
                 Require(skin && SailorOnCamera(skin) && viewport.z > 0f && viewport.x > 0f && viewport.x < 1f &&
                     viewport.y > 0f && viewport.y < 1f, $"visible standing target {target.name}, viewport={viewport:F2}");
             }
+            CheckSimplifiedVoyageHud();
             CheckTargetHud(0, 100);
             CheckTargetHud(1, 100);
             CheckCombatGear(CrewWeapon.None);
             yield return Photograph("combat-deck");
+            yield return CheckSimplePauseControls("combat-esc-pause");
 
             combatMouse = InputSystem.AddDevice<Mouse>();
             try
@@ -59,11 +62,13 @@ namespace Galleon
                 left = game.TestDummies[0];
                 right = game.TestDummies[1];
                 yield return KeyTap(Key.Escape);
+                CheckSimplePauseState(true);
                 Click(game.GetComponent<VoyageHud>().PauseMenuButton);
                 yield return HoldKeys(2);
                 Require(game.IsInMenu && !game.IsCombatTest && game.TestDummies.Count == 0 && !left && !right,
                     "returning to fleet selection destroys both training targets");
 
+                yield return OpenDuelSetup();
                 Click(game.Menu.CombatButton);
                 yield return HoldKeys(2);
                 Require(game.IsCombatTest && game.TestDummies.Count == 2 && game.TestDummies[0].Health == 100 &&
@@ -95,11 +100,8 @@ namespace Galleon
                 $"equipped {Crew.Weapon}, expected {expected}; pistol and cutlass mesh visibility follows selection");
             var hud = game.transform.Find("航海界面/航行界面");
             var sight = hud.Find("PistolSight");
-            var label = hud.Find("CrewWeapon/EquippedWeapon").GetComponent<TMP_Text>();
-            string name = expected == CrewWeapon.Pistol ? "燧发手枪" : expected == CrewWeapon.Cutlass ? "砍刀" : "已收起";
-            Require(Crew.IsPistolAiming == aiming && sight.gameObject.activeInHierarchy == aiming &&
-                label.isActiveAndEnabled && label.GetParsedText().Contains(name),
-                $"HUD displays {name}; pistol aiming and center sight both {aiming}");
+            Require(Crew.IsPistolAiming == aiming && sight.gameObject.activeInHierarchy == aiming && !hud.Find("CrewWeapon"),
+                $"pistol aiming and center sight both {aiming}; removed weapon panel stays absent");
         }
 
         void CheckTargetHud(int index, int health)
@@ -113,15 +115,6 @@ namespace Galleon
             Require(value && bar && track && track.rect.width > 0f && text.Contains(health + "/100") &&
                 Mathf.Abs(bar.rect.width / track.rect.width - health * .01f) < .025f,
                 $"target {index + 1} visible HUD reads {text}, expected {health}/100 with matching fill");
-        }
-
-        void CheckReloadLabel(string status, int seconds)
-        {
-            var label = game.transform.Find("航海界面/航行界面/CrewWeapon/PistolReload").GetComponent<TMP_Text>();
-            string shown = label.GetParsedText().Replace(" ", "");
-            Require(label.isActiveAndEnabled && shown.Contains(status) && shown.Contains(seconds + "秒") &&
-                Mathf.CeilToInt(Crew.PistolCooldownRemaining) == seconds,
-                $"reload HUD shows {shown} at {Crew.PistolCooldownRemaining:F2}s");
         }
 
         void CombatMouse(bool left = false, bool right = false, Vector2 look = default)
@@ -335,14 +328,8 @@ namespace Galleon
                 $"pause held the equipped pistol at {paused:F2}s across 16 rendered frames");
             yield return KeyTap(Key.Escape);
             Require(Time.timeScale == 1f && Crew.PistolCooldownRemaining < paused, "resuming the voyage resumed the equipped reload");
-            // Keep all four state changes within the same displayed second to catch stale text caches.
-            for (int i = 0; i < 20 && Mathf.Repeat(Crew.PistolCooldownRemaining, 1f) < .55f; i++) yield return null;
-            yield return new WaitForEndOfFrame();
-            int displayedSeconds = Mathf.CeilToInt(Crew.PistolCooldownRemaining);
-            CheckReloadLabel("装填中", displayedSeconds);
             yield return KeyTap(Key.Digit1);
             CheckCombatGear(CrewWeapon.None);
-            CheckReloadLabel("装填暂停", displayedSeconds);
             float frozen = Crew.PistolCooldownRemaining;
             yield return HoldKeys(24);
             Require(frozen > 0f && Mathf.Abs(Crew.PistolCooldownRemaining - frozen) < .001f,
@@ -351,10 +338,8 @@ namespace Galleon
             yield return HoldKeys(24);
             Require(Crew.Weapon == CrewWeapon.Cutlass && Mathf.Abs(Crew.PistolCooldownRemaining - frozen) < .001f,
                 "equipped cutlass held the same reload time");
-            CheckReloadLabel("装填暂停", displayedSeconds);
             yield return KeyTap(Key.Digit1);
             CheckCombatGear(CrewWeapon.Pistol);
-            CheckReloadLabel("装填中", displayedSeconds);
             double resumed = Time.timeAsDouble;
             float remaining = Crew.PistolCooldownRemaining;
             Require(remaining > 0f && remaining <= frozen && frozen - remaining <= 4 * Step,
@@ -446,6 +431,9 @@ namespace Galleon
 
         IEnumerator CheckCombatCutlass(CombatDummy left, CombatDummy right)
         {
+            const float swingSeconds = 1.875f / 2f, contactPhase = 20.5f / 45f;
+            // Keep the same number of geometry samples across the faster sweep.
+            const float swingStep = Step / 2f;
             yield return KeyTap(Key.Digit2);
             CheckCombatGear(CrewWeapon.Cutlass);
             var animation = CombatAnimation;
@@ -455,32 +443,39 @@ namespace Galleon
             float far = CombatDistance(right);
             int leftBefore = left.Health;
             var single = new CutlassSweep();
+            Time.captureDeltaTime = swingStep;
+            yield return null;
+            double clicked = Time.timeAsDouble;
             CombatMouse(true);
             yield return null;
+            Require(Crew.IsAttacking, "single click started swinging on the next input frame");
             CombatMouse();
-            int activeFrames = 0;
+            double lastActive = 0d;
             bool capturedLevel = false;
-            for (int i = 0; i < 48; i++)
+            for (int i = 0; i < 48 && Crew.IsAttacking; i++)
             {
-                if (Crew.IsAttacking)
+                lastActive = Time.timeAsDouble;
+                string clip = ActiveSlash(animation);
+                if (clip != null)
                 {
-                    activeFrames++;
-                    string clip = ActiveSlash(animation);
-                    if (clip != null)
+                    float phase = animation[clip].normalizedTime;
+                    single.Sample(mesh, phase);
+                    if (!capturedLevel && phase >= .66f)
                     {
-                        float phase = animation[clip].normalizedTime;
-                        single.Sample(mesh, phase);
-                        if (!capturedLevel && phase >= .66f)
-                        {
-                            capturedLevel = true;
-                            yield return Photograph("cutlass-v3-level");
-                        }
+                        capturedLevel = true;
+                        yield return Photograph("cutlass-v3-level");
                     }
                 }
                 yield return null;
             }
-            Require(far > 2.5f && activeFrames >= 35 && activeFrames <= 39 && !Crew.IsAttacking &&
-                right.Health == 100 && left.Health == leftBefore, $"single click ran one stroke for {activeFrames * Step:F2}s; neither target took damage at {far:F2}m");
+            // The capture may yield an extra frame. The input and completion timestamps include it.
+            double finishedAfter = Time.timeAsDouble - clicked;
+            double lastActiveAfter = lastActive - clicked;
+            Time.captureDeltaTime = Step;
+            Require(far > 2.5f && lastActiveAfter < swingSeconds && finishedAfter >= swingSeconds &&
+                finishedAfter - lastActiveAfter <= swingStep + .001d && !Crew.IsAttacking &&
+                right.Health == 100 && left.Health == leftBefore,
+                $"single click was active at {lastActiveAfter:F3}s and finished by {finishedAfter:F3}s; neither target took damage at {far:F2}m");
             CheckCutlassSweep(single, "CutlassSlash", mesh);
 
             Vector3 start = CrewOnShip;
@@ -508,12 +503,17 @@ namespace Galleon
             var firstLeft = new CutlassSweep();
             int strikes = 0;
             bool capturedRight = false, capturedLeft = false;
+            Time.captureDeltaTime = swingStep;
+            yield return null;
+            double firstSwing = Time.timeAsDouble;
             CombatMouse(true);
             for (int frame = 0; frame < 200 && right.Health > 0; frame++)
             {
                 yield return null;
+                double now = Time.timeAsDouble;
                 string clip = ActiveSlash(animation);
                 float phase = clip == null ? 0f : animation[clip].normalizedTime;
+                string photograph = null;
                 if (Crew.IsAttacking && clip != null)
                 {
                     bool toRight = clip == "CutlassSlashRight";
@@ -523,27 +523,32 @@ namespace Galleon
                     {
                         if (toRight) capturedRight = true;
                         else capturedLeft = true;
-                        yield return Photograph(toRight ? "cutlass-v3-over-right" : "cutlass-v3-over-left");
+                        photograph = toRight ? "cutlass-v3-over-right" : "cutlass-v3-over-left";
                     }
                 }
-                if (right.Health == prior) continue;
-                double now = Time.timeAsDouble;
-                Require(clip != null && clip != previousStrike && right.Health == Mathf.Max(0, prior - CrewPlayer.CutlassDamage)
-                    && left.Health == leftBefore && Mathf.Abs(phase - 20.5f / 45f) <= Step / 1.875f + .002f &&
-                    (priorStrike == 0d || Math.Abs(now - priorStrike - 1.875d) <= Step * 1.1d),
-                    $"held left button: {clip} dealt one hit ({prior} -> {right.Health}) at {now:F2}s, clip phase {phase:F3}; other target {left.Health}");
-                strikes++;
-                if (prior == 100 || prior == 100 - CrewPlayer.CutlassDamage)
-                    yield return Photograph("combat-" + clip);
-                previousStrike = clip;
-                priorStrike = now;
-                prior = right.Health;
+                if (right.Health != prior)
+                {
+                    double gap = now - (strikes == 0 ? firstSwing : priorStrike);
+                    double earliest = strikes == 0 ? swingSeconds * contactPhase : swingSeconds - swingStep;
+                    double latest = strikes == 0 ? earliest + swingStep : swingSeconds + swingStep;
+                    Require(clip != null && clip != previousStrike && right.Health == Mathf.Max(0, prior - CrewPlayer.CutlassDamage)
+                        && left.Health == leftBefore && phase >= contactPhase - .002f && phase <= contactPhase + swingStep / swingSeconds + .002f &&
+                        gap >= earliest - .001d && gap <= latest + .001d,
+                        $"held left button: {clip} dealt one hit ({prior} -> {right.Health}) after {gap:F3}s, clip phase {phase:F3}; other target {left.Health}");
+                    strikes++;
+                    if (strikes <= 2) photograph = "combat-" + clip;
+                    previousStrike = clip;
+                    priorStrike = now;
+                    prior = right.Health;
+                }
+                if (photograph != null) yield return Photograph(photograph);
             }
             CombatMouse();
+            Time.captureDeltaTime = Step;
             CheckCutlassSweep(firstRight, "CutlassSlashRight", mesh);
             CheckCutlassSweep(firstLeft, "CutlassSlash", mesh);
-            Require(right.Health == 0 && previousStrike.Length != 0 && left.Health == leftBefore,
-                "held cutlass swings downed only the right target");
+            Require(right.Health == 0 && strikes == 4 && left.Health == leftBefore,
+                "four alternating cutlass swings downed only the right target");
             var body = right.GetComponentInChildren<Animation>(true);
             var skin = right.GetComponentInChildren<SkinnedMeshRenderer>(true);
             Vector3 deathSite = Ship.transform.InverseTransformPoint(right.transform.position);
@@ -714,7 +719,7 @@ namespace Galleon
 
         IEnumerator CheckVoyageCombatControls()
         {
-            Click(game.Menu.GetShipButton(type));
+            yield return SelectDuelShip(type);
             Click(game.Menu.StartButton);
             Note("FIXTURE independent handheld-versus-cannon control case isolates the player's station and projectile.");
             using var companyFixture = new AcceptanceCompanyFixture(Ship, game.Navy);

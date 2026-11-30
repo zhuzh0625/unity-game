@@ -10,21 +10,50 @@ namespace Galleon
         const float FloatingBodyDraft = .085f;
         static readonly float[] FallAngles = { 0f, 90f, -90f, 180f, 45f, -45f, 135f, -135f };
 
-        double swimStartedAt, respawnAt;
+        double swimStartedAt;
         bool floatingBody;
+        double suicideHeldSeconds;
+        bool suicideConsumed;
+        const float SuicideHoldSeconds = 2f;
+        internal float SuicideProgress => (float)(suicideHeldSeconds / SuicideHoldSeconds);
+        float livingViewDistance;
 
         public override int Health => life.Current;
         public bool IsDead => movement == Movement.Dead;
+        internal Vector3 MarkerDistanceOrigin => transform.position;
         public float SwimSecondsRemaining => IsSwimming ? SecondsUntil(swimStartedAt + SwimLimit) : SwimLimit;
         public float RespawnSecondsRemaining => IsDead ? SecondsUntil(respawnAt) : 0f;
+        internal void ResetBoardingRespawn()
+        {
+            if (IsDead) respawnAt = Time.timeAsDouble + ShipCompany.BoardingRespawnSeconds;
+        }
+
+        internal void CancelSuicideHold() => suicideHeldSeconds = 0d;
 
         static float SecondsUntil(double deadline) => Mathf.Max(0f, (float)(deadline - Time.timeAsDouble));
 
         public override void TakeDamage(int amount)
         {
-            if (amount <= 0 || IsDead || !homeShip || homeShip.Flooding.IsSunk ||
+            if (amount <= 0 || IsDead || !CanContinueVoyage ||
                 !isActiveAndEnabled || Time.timeScale <= 0f) return;
             if (life.Damage(amount) && Health == 0) Fall();
+        }
+
+        void UpdateSuicide(bool held, float dt)
+        {
+            if (!held)
+            {
+                suicideHeldSeconds = 0d;
+                suicideConsumed = false;
+                return;
+            }
+            if (IsDead) suicideConsumed = true;
+            if (suicideConsumed || !homeShip.IsFleetShip) return;
+            suicideHeldSeconds += dt;
+            if ((float)suicideHeldSeconds < SuicideHoldSeconds) return;
+            suicideConsumed = true;
+            TakeDamage(Health);
+            if (IsDead) NotifySuicide();
         }
 
         bool UpdateLife()
@@ -32,7 +61,8 @@ namespace Galleon
             if (IsDead)
             {
                 if (floatingBody) FloatBody();
-                if (Time.timeAsDouble >= respawnAt && CrewRespawnArea.TryPickLocalFoot(homeShip, out var foot))
+                if (!homeShip.Flooding.IsSunk && Time.timeAsDouble >= respawnAt &&
+                    CrewRespawnArea.TryPickLocalFoot(homeShip, out var foot))
                     Respawn(foot);
                 return true;
             }
@@ -43,6 +73,8 @@ namespace Galleon
 
         void Fall()
         {
+            vaultDeck = null;
+            suicideHeldSeconds = 0d;
             SetWeapon(CrewWeapon.None);
             Vector3 foot = sailor.Foot;
             Vector3 forward = sailor.Forward;
@@ -78,10 +110,12 @@ namespace Galleon
             verticalSpeed = 0f;
             HoldProgress = 0f;
             Prompt = "";
-            respawnAt = Time.timeAsDouble + RespawnDelay;
+            respawnAt = Time.timeAsDouble + (homeShip.IsBoarding ? ShipCompany.BoardingRespawnSeconds : RespawnDelay);
+            livingViewDistance = desiredDistance;
             cameraDistance = 0f;
             sailor.LieDown(forward, up);
             NavalAudio.Voice(this, SailorLine.Death);
+            NotifyDeath();
         }
 
         internal static void FitOnDeck(NavalShip deck, ref RaycastHit support, ref Vector3 forward)
@@ -125,8 +159,7 @@ namespace Galleon
         void FloatBody()
         {
             Vector3 position = transform.position;
-            ClearHull(homeShip, ref position);
-            if (sea && sea.Navy != homeShip) ClearHull(sea.Navy, ref position);
+            ClearOtherHulls(ref position);
             position.y = WaterHeight(position) - FloatingBodyDraft;
             transform.position = position;
         }
@@ -139,7 +172,7 @@ namespace Galleon
             floatingBody = false;
             life.Restore();
             pistolCooldown = 0f;
-            pitch = 8f;
+            desiredDistance = livingViewDistance;
             StandOnDeck(localFoot, 0f);
             ResetRespawnView();
         }

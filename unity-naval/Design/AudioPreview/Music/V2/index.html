@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>风帆海战 · V2 音效与配乐试听</title>
+  <style>
+    :root {
+      --paper: #f3eddf;
+      --panel: #fcf8ee;
+      --navy: #192a39;
+      --muted: #575752;
+      --brass: #806131;
+      --light-brass: #dbc49c;
+      --rule: #d6cab4;
+      --edge: clamp(18px, 4vw, 44px);
+      color: var(--navy);
+      background: var(--paper);
+      font: 1rem/1.5 system-ui, "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 68px; }
+    body { margin: 0; }
+
+    main {
+      width: min(52rem, calc(100% - 2 * var(--edge)));
+      margin: clamp(24px, 6vh, 60px) auto 32px;
+    }
+
+    .masthead {
+      padding: clamp(22px, 4vw, 38px) var(--edge) 15px;
+      border-top: 4px solid #a78449;
+      border-radius: 5px 5px 0 0;
+      color: var(--panel);
+      background: var(--navy);
+    }
+
+    .project {
+      margin: 0 0 6px;
+      color: var(--light-brass);
+      font-size: .94rem;
+      letter-spacing: .16em;
+    }
+
+    h1, h2, h3 {
+      margin: 0;
+      font-family: "Noto Serif CJK SC", "Songti SC", "SimSun", serif;
+      line-height: 1.22;
+    }
+
+    h1 { font-size: clamp(2rem, 5.5vw, 3rem); }
+    h2 { font-size: 1.3rem; }
+    h3 { font-size: 1.5rem; }
+
+    .version-bar {
+      position: sticky;
+      z-index: 1;
+      top: 0;
+      padding: 7px var(--edge) 8px;
+      border-bottom: 1px solid var(--light-brass);
+      color: var(--panel);
+      background: var(--navy);
+    }
+
+    .versions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      min-width: 0;
+      margin: 0;
+      padding: 0;
+      border: 0;
+    }
+
+    .versions legend {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .versions label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 8px 12px;
+      border: 1px solid #8e8271;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+
+    .versions input, .loop input { margin: 0; }
+    .versions input { accent-color: #e8cf9f; }
+    .versions label:has(input:checked) {
+      border-color: var(--light-brass);
+      background: #334557;
+      font-weight: 650;
+    }
+
+    .tracks {
+      border: 1px solid var(--rule);
+      border-radius: 5px;
+      background: var(--panel);
+    }
+
+    .version-bar + .tracks {
+      border-top: 0;
+      border-radius: 0 0 5px 5px;
+    }
+
+    .tracks + .tracks { margin-top: 20px; }
+
+    .group-heading {
+      padding: 13px calc(var(--edge) - 1px);
+      border-bottom: 1px solid var(--rule);
+      border-radius: 4px 4px 0 0;
+      background: #eee4d1;
+    }
+
+    .version-bar + .tracks .group-heading { border-radius: 0; }
+
+    .track {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(17rem, .94fr);
+      align-items: center;
+      gap: 12px 22px;
+      padding: 21px calc(var(--edge) - 1px);
+    }
+
+    .track + .track { border-top: 1px solid var(--rule); }
+
+    .track[data-playing] {
+      background: #f8efdc;
+      box-shadow: inset 3px 0 var(--brass);
+    }
+
+    .use {
+      margin: 0 0 4px;
+      color: var(--brass);
+      font-size: .88rem;
+      font-weight: 660;
+    }
+
+    .description {
+      margin: 7px 0 0;
+      color: var(--muted);
+      font-size: .9rem;
+    }
+
+    audio {
+      display: block;
+      width: 100%;
+    }
+
+    .loop {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 36px;
+      margin: 3px 0 -5px;
+      color: var(--muted);
+      font-size: .86rem;
+      cursor: pointer;
+    }
+
+    .loop input {
+      width: 1rem;
+      height: 1rem;
+      accent-color: var(--brass);
+    }
+
+    .error {
+      margin: 4px 0 0;
+      color: #8c3b2c;
+      font-size: .86rem;
+      overflow-wrap: anywhere;
+    }
+
+    .error:empty { margin: 0; }
+
+    footer {
+      display: grid;
+      gap: 4px;
+      margin-top: 13px;
+      color: var(--muted);
+      font-size: .8rem;
+    }
+
+    footer p { margin: 0; }
+
+    footer a {
+      color: inherit;
+      text-underline-offset: .18em;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--brass);
+      outline-offset: 4px;
+    }
+
+    .versions :focus-visible { outline-color: var(--light-brass); }
+
+    @media (max-width: 630px) {
+      .track {
+        grid-template-columns: minmax(0, 1fr);
+        padding-block: 18px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="masthead">
+      <p class="project">风帆海战</p>
+      <h1>音效与配乐试听</h1>
+    </header>
+    <div class="version-bar">
+      <fieldset class="versions">
+        <legend>试听版本</legend>
+        <label><input id="v2" name="version" type="radio" value="v2" checked> V2 新版</label>
+        <label><input id="v1" name="version" type="radio" value="v1"> V1 上一版</label>
+      </fieldset>
+    </div>
+
+    <section class="tracks" id="music" aria-labelledby="music-heading">
+      <h2 class="group-heading" id="music-heading">背景音乐</h2>
+      <section class="track" aria-labelledby="menu-title">
+        <div>
+          <p class="use">主菜单</p>
+          <h3 id="menu-title">潮汐将起</h3>
+          <p class="description" data-v1="长笛与拨弦，六八拍">G 小调低弦短弓、实录鼓，圆号接入主题</p>
+        </div>
+        <div>
+          <audio id="menu-audio" controls loop preload="metadata" src="01-menu.wav" data-v1="../V1/01-menu.wav" aria-labelledby="menu-title">
+            <a href="01-menu.wav">打开《潮汐将起》音频</a>
+          </audio>
+          <label class="loop"><input id="menu-loop" type="checkbox" checked> 循环播放</label>
+          <p class="error" role="status"></p>
+        </div>
+      </section>
+
+      <section class="track" aria-labelledby="victory-title">
+        <div>
+          <p class="use">胜利结算</p>
+          <h3 id="victory-title">满帆凯旋</h3>
+          <p class="description" data-v1="小号开场，圆号和小提琴应答">七八拍号角，落在 G 大调</p>
+        </div>
+        <div>
+          <audio id="victory-audio" controls preload="metadata" src="02-victory.wav" data-v1="../V1/02-victory.wav" aria-labelledby="victory-title">
+            <a href="02-victory.wav">打开《满帆凯旋》音频</a>
+          </audio>
+          <p class="error" role="status"></p>
+        </div>
+      </section>
+
+      <section class="track" aria-labelledby="defeat-title">
+        <div>
+          <p class="use">失败结算</p>
+          <h3 id="defeat-title">灯火渐远</h3>
+          <p class="description" data-v1="大提琴、英国管与竖琴">断弓留白，大提琴与低音管分句</p>
+        </div>
+        <div>
+          <audio id="defeat-audio" controls preload="metadata" src="03-defeat.wav" data-v1="../V1/03-defeat.wav" aria-labelledby="defeat-title">
+            <a href="03-defeat.wav">打开《灯火渐远》音频</a>
+          </audio>
+          <p class="error" role="status"></p>
+        </div>
+      </section>
+    </section>
+
+    <section class="tracks" id="events" aria-labelledby="events-heading">
+      <h2 class="group-heading" id="events-heading">战斗音效</h2>
+      <section class="track" aria-labelledby="hook-title">
+        <div>
+          <h3 id="hook-title">金属钩命中</h3>
+          <p class="description" data-v1="钩头撞铁后链环短响 · 0.64 秒">重铁撞击，链条绷紧后骤停 · 0.69 秒</p>
+        </div>
+        <div>
+          <audio id="hook-audio" controls preload="metadata" src="../../ShipEvents/V2/01-hook-impact.wav" data-v1="../../ShipEvents/V1/01-hook-impact.wav" aria-labelledby="hook-title">
+            <a href="../../ShipEvents/V2/01-hook-impact.wav">打开金属钩命中音效</a>
+          </audio>
+          <p class="error" role="status"></p>
+        </div>
+      </section>
+
+      <section class="track" aria-labelledby="enemy-sunk-title">
+        <div>
+          <h3 id="enemy-sunk-title">敌方沉船 · 奖励</h3>
+          <p class="description" data-v1="明亮的号音上扬 · 1.68 秒">上行铜管与双鼓 · 1.40 秒</p>
+        </div>
+        <div>
+          <audio id="enemy-audio" controls preload="metadata" src="../../ShipEvents/V2/02-enemy-ship-sunk.wav" data-v1="../../ShipEvents/V1/02-enemy-ship-sunk.wav" aria-labelledby="enemy-sunk-title">
+            <a href="../../ShipEvents/V2/02-enemy-ship-sunk.wav">打开敌方沉船音效</a>
+          </audio>
+          <p class="error" role="status"></p>
+        </div>
+      </section>
+
+      <section class="track" aria-labelledby="friendly-sunk-title">
+        <div>
+          <h3 id="friendly-sunk-title">我方沉船 · 惩罚</h3>
+          <p class="description" data-v1="低弦与圆号下行 · 2.06 秒">下沉圆号与闷鼓 · 1.68 秒</p>
+        </div>
+        <div>
+          <audio id="friendly-audio" controls preload="metadata" src="../../ShipEvents/V2/03-friendly-ship-sunk.wav" data-v1="../../ShipEvents/V1/03-friendly-ship-sunk.wav" aria-labelledby="friendly-sunk-title">
+            <a href="../../ShipEvents/V2/03-friendly-ship-sunk.wav">打开我方沉船音效</a>
+          </audio>
+          <p class="error" role="status"></p>
+        </div>
+      </section>
+    </section>
+
+    <footer>
+      <p>配乐风格参考 <a href="https://music.apple.com/us/song/hes-a-pirate/1440650203" lang="en">He's a Pirate</a>，试听播放器加载本项目的原创音频。</p>
+      <p>音源 <a href="https://schristiancollins.com/generaluser/">GeneralUser GS</a> · S. Christian Collins、<a href="https://versilian-studios.com/vsco-community/">Versilian VSCO 2 CE</a></p>
+    </footer>
+  </main>
+
+  <script>
+    const tracks = [...document.querySelectorAll(".track")].map(element => {
+      const player = element.querySelector("audio");
+      const description = element.querySelector(".description");
+      return {
+        element,
+        player,
+        description,
+        fallback: player.querySelector("a"),
+        error: element.querySelector(".error"),
+        sources: { v2: player.getAttribute("src"), v1: player.dataset.v1 },
+        descriptions: { v2: description.textContent, v1: description.dataset.v1 },
+      };
+    });
+    const menuPlayer = document.querySelector("#menu-audio");
+    const menuLoop = document.querySelector("#menu-loop");
+    let version = "v2";
+    let switchRequest = 0;
+
+    for (const { element, player, error } of tracks) {
+      const updatePlaying = () => element.toggleAttribute("data-playing", !player.paused && !player.ended);
+
+      player.addEventListener("play", () => {
+        if (player.paused) return;
+        for (const { element: otherTrack, player: other } of tracks) {
+          if (other !== player && !other.paused) {
+            other.pause();
+            if (otherTrack.closest("#events")) other.currentTime = 0;
+          }
+        }
+        updatePlaying();
+      });
+      player.addEventListener("pause", updatePlaying);
+      player.addEventListener("ended", updatePlaying);
+      player.addEventListener("error", () => {
+        element.removeAttribute("data-playing");
+        error.textContent = "无法读取音频。请检查相对此页的文件路径 " + player.getAttribute("src") + "。";
+      });
+    }
+
+    function selectVersion(nextVersion) {
+      if (nextVersion === version) return;
+      const playing = tracks.find(({ player }) => !player.paused && !player.ended);
+      const request = ++switchRequest;
+      version = nextVersion;
+
+      for (const { element, player, description, fallback, error, sources, descriptions } of tracks) {
+        if (!player.paused) player.pause();
+        element.removeAttribute("data-playing");
+        error.textContent = "";
+        description.textContent = descriptions[version];
+        player.src = sources[version];
+        fallback.href = sources[version];
+      }
+
+      if (playing) {
+        playing.player.play().catch(error => {
+          if (request === switchRequest && error.name !== "AbortError" && !playing.error.textContent) {
+            playing.error.textContent = "请点击播放器重新开始试听。";
+          }
+        });
+      }
+    }
+
+    for (const option of document.querySelectorAll('[name="version"]')) {
+      option.checked = option.value === version;
+      option.addEventListener("change", () => {
+        if (option.checked) selectVersion(option.value);
+      });
+    }
+
+    const updateLoop = () => { menuPlayer.loop = menuLoop.checked; };
+    menuLoop.addEventListener("change", updateLoop);
+    updateLoop();
+  </script>
+</body>
+</html>

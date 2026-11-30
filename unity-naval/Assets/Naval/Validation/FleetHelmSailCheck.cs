@@ -21,6 +21,7 @@ namespace Galleon
             foreach (var choice in new[] { ShipType.Sloop, ShipType.Brigantine })
             {
                 type = choice;
+                yield return OpenDuelSetup();
                 game.Menu.GetShipButton(type).Select();
                 yield return KeyTap(Key.Enter);
                 Require(game.IsInMenu && game.SelectedType == type, "keyboard selected the requested ship");
@@ -140,20 +141,16 @@ namespace Galleon
             yield return HoldKeys(12);
             Require(HorizontalTravel(stop, Ship.transform.position) < .12f, "the stopped hull stayed at anchor");
 
-            yield return KeyTap(Key.F1);
+            yield return CheckSimplePauseControls(Small ? "1v1-esc-pause-sloop" : null);
             yield return new WaitForEndOfFrame();
-            var help = game.transform.Find("航海界面/航行界面/暂停和操作/键位").GetComponent<TMP_Text>();
-            string wheel = help.GetParsedText().Split('\n').FirstOrDefault(line => line.Contains("舵轮")) ?? "";
-            Require(Time.timeScale == 0f && help.isActiveAndEnabled && wheel.Contains("W") && wheel.Contains("S") &&
-                wheel.Contains("起锚") && (wheel.Contains("下锚") || wheel.Contains("落锚") || wheel.Contains("抛锚")) &&
-                !wheel.Contains("空格"), $"F1 explains the updated combined sail-and-anchor controls: {wheel}");
-            yield return KeyTap(Key.F1);
-            Require(Time.timeScale == 1f, "F1 resumed the voyage");
+            CheckHelmSailHint(0);
 
             yield return KeyTap(Key.W);
             yield return KeyTap(Key.E);
             yield return new WaitForEndOfFrame();
             Require(!Crew.IsAtHelm && Crew.StationName.Length == 0, "keyboard E left the helm");
+            var prompt = game.transform.Find("航海界面/航行界面/操作提示/当前操作").GetComponent<TMP_Text>();
+            Require(!prompt.isActiveAndEnabled || !prompt.text.Contains("W 加速"), "leaving the helm cleared the fixed wheel controls");
             CheckHelmSailState(1, "leaving the helm kept half sail and raised anchor");
             // Take a side step to clear the wheel pedestal, then walk forward with the former sail key.
             yield return HoldKeys(5, Key.D);
@@ -169,14 +166,9 @@ namespace Galleon
 
         void CheckHelmSailState(int step, string action)
         {
-            string sail = step switch { 0 => "收帆", 1 => "半帆", _ => "满帆" };
             bool anchored = step == 0;
-            string anchor = anchored ? "锚已落" : "锚已起";
-            var readout = game.transform.Find("航海界面/航行界面/航行状态/船况").GetComponent<TMP_Text>();
-            string text = readout.GetParsedText();
-            Require(Ship.SailStep == step && Ship.Anchored == anchored && readout.isActiveAndEnabled &&
-                text.Contains(sail) && text.Contains(anchor) && text.Contains("节"),
-                $"{action}: sail step {Ship.SailStep}, anchored={Ship.Anchored}, HUD {text}");
+            Require(Ship.SailStep == step && Ship.Anchored == anchored,
+                $"{action}: sail step {Ship.SailStep}, anchored={Ship.Anchored}");
         }
 
         void CheckHelmCanvas(Transform[] sails, float drop)
@@ -188,9 +180,11 @@ namespace Galleon
 
         void CheckHelmSailHint(int step)
         {
-            string hint = Crew.Prompt;
-            Require(hint.Contains("W") == (step < 2) && hint.Contains("S") == (step > 0) &&
-                hint.Contains("帆") && !hint.Contains("空格"), $"wheel prompt at sail step {step}: {hint}");
+            const string hint = "A/D 转舵   W 加速   S 减速（停船）   E 离开";
+            var readout = game.transform.Find("航海界面/航行界面/操作提示/当前操作").GetComponent<TMP_Text>();
+            Require(Ship.SailStep == step && Crew.IsAtHelm && readout.isActiveAndEnabled &&
+                readout.GetParsedText() == hint && readout.preferredWidth <= readout.rectTransform.rect.width,
+                $"fixed wheel prompt at sail step {step}: {readout.text}");
         }
     }
 }

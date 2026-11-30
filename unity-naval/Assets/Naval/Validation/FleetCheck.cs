@@ -2,6 +2,8 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
@@ -32,6 +34,21 @@ namespace Galleon
         {
             var check = session.gameObject.AddComponent<FleetCheck>();
             check.StartCheck(session, directory, "boarding-check", "R06 boarding", check.RunBoarding());
+        }
+
+        public static void BeginFleetRules(NavalGame session, string directory)
+        {
+            var check = session.gameObject.AddComponent<FleetCheck>();
+            check.StartCheck(session, directory, "fleet-rules-check", "Fleet battle rules", check.RunFleetRules());
+        }
+
+        IEnumerator RunFleetRules()
+        {
+            yield return null;
+            yield return CheckWreckPresentation();
+            yield return CheckBattleLife();
+            yield return CheckFleetScoreFeed();
+            yield return CheckShipMarkers();
         }
 
         void StartCheck(NavalGame session, string directory, string filename, string title, IEnumerator suite)
@@ -99,7 +116,7 @@ namespace Galleon
             foreach (var choice in new[] { ShipType.Sloop, ShipType.Brigantine })
             {
                 type = choice;
-                Click(game.Menu.GetShipButton(type));
+                yield return SelectDuelShip(type);
                 Require(game.SelectedType == type && game.IsInMenu, "select existing model " + type);
                 yield return Photograph("menu-" + type);
                 Click(game.Menu.StartButton);
@@ -109,7 +126,7 @@ namespace Galleon
                 CheckVoyagePair();
                 CheckNewVoyageGuns();
                 Crew.ReadDeviceInput = false;
-                string source = Small ? "Small_Sloop_R06.blend" : "Medium_Brigantine_R06.blend";
+                string source = Small ? "Small_Sloop_R07.blend" : "Medium_Brigantine_R08.blend";
                 foreach (var vessel in new[] { Ship, game.Navy })
                 {
                     var data = vessel.Definition.Data;
@@ -141,6 +158,7 @@ namespace Galleon
                 Click(game.GetComponent<VoyageHud>().DefeatMenuButton);
                 yield return null;
                 Require(game.IsInMenu && !Ship && !game.Crew && game.SelectedType == type, "defeat button returns to menu with selection");
+                yield return OpenDuelSetup();
                 Click(game.Menu.StartButton);
                 yield return null;
                 CheckVoyagePair();
@@ -167,11 +185,42 @@ namespace Galleon
         {
             type = ShipType.Sloop;
             var focused = EventSystem.current;
-            var choices = game.Menu.GetShipButton(type).transform.parent.GetComponentsInChildren<Button>(true);
-            Require(choices.Length == 2 && Array.Exists(choices, b => b == game.Menu.GetShipButton(ShipType.Sloop)) &&
-                Array.Exists(choices, b => b == game.Menu.GetShipButton(ShipType.Brigantine)), "menu contains exactly Sloop and Brigantine");
+            var menu = game.Menu;
+            Canvas.ForceUpdateCanvases();
+            var fleetTab = (RectTransform)menu.FleetButton.transform;
+            var duelTab = (RectTransform)menu.DuelButton.transform;
+            Require(fleetTab.TransformPoint(fleetTab.rect.center).x < duelTab.TransformPoint(duelTab.rect.center).x &&
+                menu.FleetButton.GetComponentInChildren<TMP_Text>().text == "3v3 海战" &&
+                menu.DuelButton.GetComponentInChildren<TMP_Text>().text == "1v1 测试", "3v3 is the first mode and 1v1 is labeled for testing");
+            Require(focused.currentSelectedGameObject == menu.FleetStartButton.gameObject && menu.FleetStartButton.isActiveAndEnabled &&
+                !menu.StartButton.isActiveAndEnabled && !menu.CombatButton.isActiveAndEnabled, "fresh menu opens 3v3 with Start Battle focused");
+            Require(menu.GetFleetRoleButton(true).GetComponentInChildren<TMP_Text>().text == "船长" &&
+                menu.GetFleetRoleButton(false).GetComponentInChildren<TMP_Text>().text == "船员", "3v3 uses captain and crew role labels");
+            yield return Photograph("primary-3v3-menu");
+            yield return KeyTap(Key.Enter);
+            Require(game.IsFleetBattle && game.Ships.Count == 6 && Ship == game.Ships[0], "Enter starts the default six-ship match");
+            CheckFleetPlayerRole(true);
+            game.ReturnToMenu();
+            yield return null;
+            Click(menu.GetFleetShipButton(1));
+            Click(menu.GetFleetRoleButton(false));
+            Click(menu.FleetStartButton);
+            yield return null;
+            Require(game.IsFleetBattle && game.Ships.Count == 6 && Ship == game.Ships[1], "crew starts on the selected sloop");
+            CheckFleetPlayerRole(false);
+            game.ReturnToMenu();
+            yield return null;
+            Require(focused.currentSelectedGameObject == menu.FleetStartButton.gameObject, "returning to the menu focuses Start Battle again");
+            yield return KeyTap(Key.RightArrow);
+            Require(focused.currentSelectedGameObject == menu.DuelButton.gameObject, "keyboard can reach the 1v1 test tab");
+            yield return KeyTap(Key.Enter);
+            var choices = menu.GetShipButton(type).transform.parent.GetComponentsInChildren<Button>();
+            Require(choices.Length == 2 && Array.Exists(choices, b => b == menu.GetShipButton(ShipType.Sloop)) &&
+                Array.Exists(choices, b => b == menu.GetShipButton(ShipType.Brigantine)) && menu.StartButton.isActiveAndEnabled &&
+                menu.CombatButton.isActiveAndEnabled && !menu.FleetStartButton.isActiveAndEnabled, "1v1 opens both ship choices, a duel and combat practice");
             Require(game.SelectedType == type && focused.currentSelectedGameObject == game.Menu.GetShipButton(type).gameObject,
-                "default selection and keyboard focus belong to the sloop");
+                "entering 1v1 focuses its selected sloop");
+            yield return Photograph("1v1-test-menu");
             yield return KeyTap(Key.DownArrow);
             yield return KeyTap(Key.Enter);
             Require(game.IsInMenu && game.SelectedType == ShipType.Brigantine,
@@ -179,19 +228,31 @@ namespace Galleon
             yield return KeyTap(Key.UpArrow);
             yield return KeyTap(Key.Enter);
             Require(game.SelectedType == ShipType.Sloop, "keyboard switches the preview back to the sloop");
-            yield return KeyTap(Key.UpArrow);
+            yield return KeyTap(Key.DownArrow);
+            yield return KeyTap(Key.DownArrow);
+            Require(focused.currentSelectedGameObject == menu.CombatButton.gameObject, "keyboard navigation reaches combat practice");
+            yield return KeyTap(Key.DownArrow);
             Require(focused.currentSelectedGameObject == game.Menu.StartButton.gameObject,
                 "keyboard navigation reaches Start Voyage");
             yield return KeyTap(Key.Enter);
             CheckVoyagePair();
             Crew.ReadDeviceInput = false;
             yield return Gunport("P2");
+            yield return CheckSimplePauseControls(null);
             yield return KeyTap(Key.Escape);
             var button = game.GetComponent<VoyageHud>().PauseMenuButton;
-            Require(Time.timeScale == 0 && button.isActiveAndEnabled, "Escape opens the pause menu");
             Click(button);
             yield return null;
             Require(game.IsInMenu && !Ship, "returns from sloop to fleet selection");
+        }
+
+        void CheckFleetPlayerRole(bool captain)
+        {
+            string role = captain ? "船长" : "船员";
+            var status = game.transform.Find("航海界面/航行界面/船员编制/值舵").GetComponent<TMP_Text>();
+            Require(game.IsPlayerHelmsman == captain && Crew.IsAtHelm == captain && Ship.Company.CanSteer(Crew) == captain &&
+                (Ship.Company.Captain == Crew) == captain && Crew.Score.Name == "玩家" + role &&
+                status.text == (captain ? "船长 · 正在掌舵" : "船员 · AI 掌舵"), role + " matches the helm, permissions, HUD and scoreboard name");
         }
 
         IEnumerator KeyTap(Key key)
@@ -201,6 +262,108 @@ namespace Galleon
             yield return null;
             InputSystem.QueueStateEvent(testKeyboard, new KeyboardState());
             yield return null;
+        }
+
+        void CheckSimplifiedVoyageHud()
+        {
+            var live = game.transform.Find("航海界面/航行界面");
+            Require(live && live.gameObject.activeInHierarchy && !live.Find("航行状态") &&
+                !live.Find("CrewWeapon") && !live.Find("训练按键"),
+                "live HUD omits the ship, weapon and shortcut panels");
+        }
+
+        void CheckSimplePauseState(bool paused, bool manualOpen = false)
+        {
+            var hud = game.GetComponent<VoyageHud>();
+            var root = game.transform.Find("航海界面");
+            var pause = root.Find("暂停菜单");
+            var manual = root.Find("航海手册");
+            var live = root.Find("航行界面");
+            Require(pause && manual && live && pause.gameObject.activeInHierarchy == (paused && !manualOpen) &&
+                manual.gameObject.activeInHierarchy == manualOpen && live.gameObject.activeInHierarchy == !paused &&
+                game.IsPaused == paused && Time.timeScale == (paused ? 0f : 1f),
+                manualOpen ? "manual replaces the pause menu and keeps the entire live HUD hidden" :
+                paused ? "pause menu hides the entire live HUD while the simulation is paused" :
+                "live HUD visible again with simulation running");
+            if (!paused || manualOpen) return;
+
+            var title = pause.Find("标题")?.GetComponent<TMP_Text>();
+            var buttons = pause.GetComponentsInChildren<Button>();
+            Require(title && title.text == "暂停" && buttons.Length == 3 && buttons.Contains(hud.ResumeButton) &&
+                buttons.Contains(hud.InstructionsButton) && buttons.Contains(hud.PauseMenuButton) &&
+                hud.ResumeButton.GetComponentInChildren<TMP_Text>()?.text == "继续游戏" &&
+                hud.InstructionsButton.GetComponentInChildren<TMP_Text>()?.text == "操作说明" &&
+                hud.PauseMenuButton.GetComponentInChildren<TMP_Text>()?.text == "返回选船",
+                "pause shows its title and all three actions: Continue, Instructions and Return to Fleet");
+        }
+
+        IEnumerator CheckSimplePauseControls(string captureLabel)
+        {
+            CheckSimplifiedVoyageHud();
+            var hud = game.GetComponent<VoyageHud>();
+            var crew = Crew;
+            var events = EventSystem.current;
+            yield return KeyTap(Key.F1);
+            CheckSimplePauseState(false);
+            yield return KeyTap(Key.Escape);
+            CheckSimplePauseState(true);
+            Require(events.currentSelectedGameObject == hud.ResumeButton.gameObject, "opening pause focuses Continue");
+            if (captureLabel != null) yield return Photograph(captureLabel);
+            yield return KeyTap(Key.F1);
+            CheckSimplePauseState(true);
+
+            Click(hud.InstructionsButton);
+            yield return null;
+            CheckSimplePauseState(true, manualOpen: true);
+            CheckManualContent();
+            if (captureLabel != null) yield return Photograph(captureLabel + "-manual");
+
+            Click(hud.ManualBackButton);
+            yield return null;
+            CheckSimplePauseState(true);
+            Require(events.currentSelectedGameObject == hud.InstructionsButton.gameObject,
+                "the manual Back button returns focus to Instructions without resuming");
+            yield return KeyTap(Key.Enter);
+            CheckSimplePauseState(true, manualOpen: true);
+            yield return KeyTap(Key.Escape);
+            CheckSimplePauseState(true);
+            Require(events.currentSelectedGameObject == hud.InstructionsButton.gameObject,
+                "the first Escape returns from the manual to Instructions without resuming");
+            yield return KeyTap(Key.Escape);
+            CheckSimplePauseState(false);
+            yield return KeyTap(Key.Escape);
+            CheckSimplePauseState(true);
+            Click(hud.ResumeButton);
+            yield return null;
+            CheckSimplePauseState(false);
+            Require(Crew == crew && !game.IsInMenu, "F1 did not toggle pause and Continue or Esc resumed the same voyage");
+        }
+
+        void CheckManualContent()
+        {
+            var hud = game.GetComponent<VoyageHud>();
+            var manual = game.transform.Find("航海界面/航海手册");
+            var labels = manual.GetComponentsInChildren<TMP_Text>().Where(label => label.isActiveAndEnabled);
+            var text = string.Join("\n", labels.Select(label => label.text));
+            Require(hud.ManualBackButton.isActiveAndEnabled && hud.ManualBackButton.transform.IsChildOf(manual) &&
+                hud.ManualBackButton.GetComponentInChildren<TMP_Text>()?.text == "返回" && text.Contains("航海手册") &&
+                text.Contains("移动与登船") && text.Contains("手持物品") && text.Contains("船上岗位") &&
+                text.Contains("WASD") && text.Contains("Shift") && text.Contains("舵轮") && text.Contains("舷炮") && text.Contains("舱底泵") &&
+                text.Contains("按 E 接手，鼠标瞄准，左键发钩"),
+                "manual shows its title, Back action, and the common movement, equipment and station controls");
+
+            if (game.IsFleetBattle)
+                Require(text.Contains("3v3 海战") && text.Contains("按住 Tab 查看全员计分板") && text.Contains("按住 Q") && text.Contains("双方基地") &&
+                    text.Contains("长按 R 满 2 秒") && !text.Contains("F6") && !text.Contains("F8"),
+                    "3v3 manual lists the Tab scoreboard, Q ship and base markers and the 2-second R hold, with neither training key");
+            else if (game.IsCombatTest)
+                Require(text.Contains("战斗测试") && text.Contains("假人") && text.Contains("F6") && text.Contains("F8") &&
+                    !text.Contains("Tab") && !text.Contains("长按 R") && !text.Contains("双方基地"),
+                    "combat manual lists training targets and F6/F8, with no voyage or fleet shortcuts");
+            else
+                Require(text.Contains("1v1 测试") && text.Contains("按住 Tab 查看全员计分板") && text.Contains("按住 Q") && text.Contains("F6") && text.Contains("F8") &&
+                    !text.Contains("长按 R") && !text.Contains("双方基地"),
+                    "1v1 manual lists the Tab scoreboard, Q ship markers and F6/F8, with no fleet-only controls");
         }
 
         bool Small => type == ShipType.Sloop;
@@ -244,6 +407,20 @@ namespace Galleon
             Note("PASS " + type + " " + evidence);
         }
 
+        IEnumerator OpenDuelSetup()
+        {
+            Click(game.Menu.DuelButton);
+            // The newly visible ship and training buttons receive pointer hits after the canvas renders.
+            yield return new WaitForEndOfFrame();
+            yield return null;
+        }
+
+        IEnumerator SelectDuelShip(ShipType choice)
+        {
+            yield return OpenDuelSetup();
+            Click(game.Menu.GetShipButton(choice));
+        }
+
         void Click(Button button)
         {
             Canvas.ForceUpdateCanvases();
@@ -263,16 +440,25 @@ namespace Galleon
 
         IEnumerator Photograph(string label)
         {
-            // Screen capture includes the screen-space overlay as well as the ship camera.
             yield return new WaitForEndOfFrame();
             Texture2D image = ScreenCapture.CaptureScreenshotAsTexture();
-            if (!image) throw new InvalidOperationException("GPU capture failed: " + label);
-            var colors = new HashSet<Color32>();
-            var pixels = image.GetPixels32();
-            for (int i = 0; i < pixels.Length; i += 283) colors.Add(pixels[i]);
-            Require(colors.Count > 30, $"rendered {label} {image.width}x{image.height} sampled colors={colors.Count}");
-            File.WriteAllBytes(Path.Combine(output, label + ".png"), image.EncodeToPNG());
-            Destroy(image);
+            int colors = image ? ScreenshotColors(image) : 0;
+            if (image && colors > 30)
+            {
+                try
+                {
+                    File.WriteAllBytes(Path.Combine(output, label + ".png"), image.EncodeToPNG());
+                    Require(true, $"rendered {label} {image.width}x{image.height} sampled colors={colors}");
+                }
+                finally { Destroy(image); }
+                yield break;
+            }
+
+            if (image) Destroy(image);
+            if (game.IsInMenu) PhotographFleetMenuCamera(label);
+            else if (ScoreboardPanel.gameObject.activeInHierarchy)
+                PhotographOverlay(game.MainCamera, ScoreboardPanel.GetComponentInParent<Canvas>(), output, label, Require);
+            else yield return PhotographGameCamera(label, withHud: true);
         }
 
         static bool Flag(NavalShip ship, string label)
@@ -383,16 +569,18 @@ namespace Galleon
             string side = Vector3.Dot(gun.forward, Ship.transform.right) > 0 ? "右舷炮" : "左舷炮";
             yield return UseKey();
             Require(Crew.StationName == side, $"keyboard E entered {side} at {name}");
-            CheckGunView(gun, 0f, 4f);
-            Tick(new CrewCommand { Look = new Vector2(90f, -70f) });
+            CheckGunView(gun, 0f, 0f);
+            if (photograph != null) CheckGunRangeMarks(gun);
+            Tick(new CrewCommand { Look = new Vector2(90f, -40f) });
             yield return new WaitForEndOfFrame();
-            CheckGunView(gun, 9f, -1.95f);
+            CheckGunView(gun, 9f, -3.4f);
+            if (photograph != null) CheckGunRangeMarks(gun);
             if (photograph != null) yield return Photograph(photograph);
             foreach (float sign in new[] { 1f, -1f })
             {
                 Tick(new CrewCommand { Look = new Vector2(sign * 1000f, sign * 1000f) });
                 yield return new WaitForEndOfFrame();
-                CheckGunView(gun, sign * 24f, sign > 0 ? 26f : -5f);
+                CheckGunView(gun, sign * 24f, sign > 0 ? NavalShip.MaxGunPitch : -5f);
             }
             if (name == "下层右舷炮饰 04")
             {
@@ -405,6 +593,67 @@ namespace Galleon
             }
             yield return UseKey();
             CheckOrbit(orbit);
+        }
+
+        void CheckGunRangeMarks(Transform gun)
+        {
+            var camera = game.MainCamera;
+            var marks = game.transform.Find("航海界面/航行界面/炮位瞄点");
+            Require(marks && marks.gameObject.activeInHierarchy, "the calibrated gun sight is visible");
+            Vector3 direction = NavalShip.ShotDirection(gun, Crew.GunYaw, Crew.GunPitch);
+            Vector3 muzzle = gun.position + direction * NavalShip.ShotSpawnOffset;
+            Vector3 launch = direction * NavalShip.ShotSpeed;
+            var centre = marks.Find("中心瞄点") as RectTransform;
+            Require(centre && centre.gameObject.activeInHierarchy, "the central aim point is visible");
+            Vector2 centrePixel = RectTransformUtility.WorldToScreenPoint(null, centre.position);
+            Require(!Array.Exists(marks.GetComponentsInChildren<RectTransform>(true),
+                item => item.name == "标线" || item.name == "刻度" || item.name == "读数" || item.name == "炮位转角") &&
+                !Array.Exists(marks.GetComponentsInChildren<TMPro.TMP_Text>(true), item => item.text.Contains("°")),
+                "the horizontal rails, horizontal ticks, degree labels and lower angle readout are absent");
+            var labels = new Rect[5];
+            float previousY = centrePixel.y;
+            for (int range = 100; range <= 500; range += 100)
+            {
+                var mark = marks.Find("Range" + range) as RectTransform;
+                float time = (range - HorizontalCannonRange(gun.position, muzzle)) / Planar(launch).magnitude;
+                Vector3 point = muzzle + launch * time + Vector3.down * (.5f * NavalShip.ShotDrop * time * time);
+                Vector2 expected = camera.WorldToScreenPoint(point);
+                Vector2 actual = mark ? RectTransformUtility.WorldToScreenPoint(null, mark.position) : Vector2.zero;
+                Require(Ship.Speed == 0f && mark && mark.gameObject.activeInHierarchy &&
+                    Vector2.Distance(actual, expected) < 1.5f && actual.y < previousY,
+                    $"{gun.name} {range}m sight mark at {actual:F2} matches round projection {expected:F2}");
+                // Measured in the original 720p player at both gunports. Scale only with viewport height.
+                float originalGap = (range == 100 ? 4.51f : 4.55f) * camera.pixelHeight / 720f;
+                float gap = previousY - actual.y;
+                float ratio = gap / originalGap;
+                Require(Mathf.Abs(ratio - 3f) < .08f,
+                    $"{gun.name} {range - 100}-{range}m HUD gap {gap:F2}px, original {originalGap:F2}px, ratio {ratio:F3}");
+                CheckGunRangeLabel(marks, range, actual, labels);
+                previousY = actual.y;
+            }
+        }
+
+        void CheckGunRangeLabel(Transform marks, int range, Vector2 tick, Rect[] labels)
+        {
+            var badge = marks.Find("RangeLabel" + range) as RectTransform;
+            var caption = badge ? badge.Find("数值")?.GetComponent<TMPro.TMP_Text>() : null;
+            Require(badge && caption && caption.isActiveAndEnabled && caption.text == range + " m",
+                $"{range}m visible badge has the correct distance and unit");
+            Require(VisibleCannonGlyphs(caption, range + " m") && !caption.isTextTruncated,
+                $"{range}m label renders its digits and unit: '{caption.GetParsedText()}', truncated={caption.isTextTruncated}");
+            var corners = new Vector3[4];
+            badge.GetWorldCorners(corners);
+            Vector2 low = RectTransformUtility.WorldToScreenPoint(null, corners[0]);
+            Vector2 high = RectTransformUtility.WorldToScreenPoint(null, corners[2]);
+            var bounds = Rect.MinMaxRect(low.x, low.y, high.x, high.y);
+            int index = range / 100 - 1;
+            bool besideTick = index % 2 == 0 ? bounds.xMax < tick.x : bounds.xMin > tick.x;
+            Require(besideTick && tick.y >= bounds.yMin && tick.y <= bounds.yMax &&
+                low.x >= 0f && low.y >= 0f && high.x <= Screen.width && high.y <= Screen.height,
+                $"{range}m badge is on screen beside its own tick in the correct column");
+            for (int i = 0; i < index; i++)
+                Require(!bounds.Overlaps(labels[i]), $"{range}m badge does not overlap the {(i + 1) * 100}m badge");
+            labels[index] = bounds;
         }
 
         int ApproachWeatherGun()
@@ -437,7 +686,7 @@ namespace Galleon
             yield return Frames(CannonLoadFrames);
             Require(Ship.IsLoaded(index) && Crew.IsAiming,"selected gun loaded through crew action " + gun.name);
             yield return new WaitForEndOfFrame();
-            CheckGunView(gun, 0f, 4f);
+            CheckGunView(gun, 0f, 0f);
             var navy = game.Navy;
             float targetZ = navy.Definition.Length * .5f;
             float targetY = Mathf.Lerp(navy.Definition.DryDraft, navy.Definition.Data.mainDeck, .55f);
@@ -447,9 +696,13 @@ namespace Galleon
             Vector3 aim = gun.InverseTransformDirection(offset + Vector3.up * (.5f * NavalShip.ShotDrop * flight * flight));
             float yaw=Mathf.Atan2(aim.x,aim.z)*Mathf.Rad2Deg;
             float pitch=Mathf.Atan2(aim.y,new Vector2(aim.x,aim.z).magnitude)*Mathf.Rad2Deg;
-            Require(navy.Anchored && navy.Speed < .01f && Mathf.Abs(yaw) <= 24f && pitch >= -5f && pitch <= 26f,
+            Require(navy.Anchored && navy.Speed < .01f && Mathf.Abs(yaw) <= 24f && pitch >= -5f && pitch <= NavalShip.MaxGunPitch,
                 $"stationary target is within the calibrated gun arc: anchor={navy.Anchored} speed={navy.Speed:F2} yaw={yaw:F1} pitch={pitch:F1}");
             Tick(new CrewCommand {Look=new Vector2(yaw/.10f,(pitch-Crew.GunPitch)/.085f)});
+            yield return Photograph("gun-sight-target-" + type);
+            Vector3 targetInView = game.MainCamera.WorldToViewportPoint(target);
+            Require(ReticleVisible && targetInView.z > 0f && targetInView.x > 0f && targetInView.x < 1f &&
+                targetInView.y > 0f && targetInView.y < 1f, "the photographed enemy hull aim point is inside the gun viewport");
             yield return UseKey(Key.Space);
             Require(Crew.IsAiming && !Crew.IsJumping && !Ship.IsLoaded(index) && FindAnyObjectByType<RoundShot>(),
                 $"Space at occupied gun fired projectile pitch={pitch:F1} yaw={yaw:F1}");
@@ -538,7 +791,7 @@ namespace Galleon
             Ship.Load(low);
             yield return UseKey();
             Require(Ship.IsLoaded(low), "low gun primed for submergence test (independent setup)");
-            CheckGunView(gun, 0f, 4f);
+            CheckGunView(gun, 0f, 0f);
             game.StartDamageDrill();
             Time.timeScale=12;
             for(int i=0;i<2200 && !Ship.IsGunSubmerged(low) && !water.IsSunk;i++)
@@ -555,6 +808,7 @@ namespace Galleon
             Require(water.IsSunk && game.IsGameOver && game.GetComponent<VoyageHud>().IsDefeatVisible &&
                     Mathf.Abs(water.WaterHeight-water.SinkingHeight)<.002f,
                 $"sank at measured deck crown + 0.10m; level={water.WaterHeight:F2}");
+            CheckScoreboardRows();
         }
     }
 }

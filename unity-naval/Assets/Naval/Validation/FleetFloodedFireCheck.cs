@@ -11,7 +11,8 @@ namespace Galleon
     {
         const float FloodedFireStep = 1f / 60f;
         const float OriginalShotCutoff = -.5f;
-        const float FloodedFireSampleX = 31f;
+        const float FloodedFireAiRange = 72f;
+        const float FloodedFireSampleX = FloodedFireAiRange - 9f;
         const BindingFlags FloodedFirePrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
 
         public static void BeginFloodedFire(NavalGame session, string directory)
@@ -40,7 +41,7 @@ namespace Galleon
                 foreach (var sailor in FindObjectsByType<CrewDamageTarget>(FindObjectsSortMode.None))
                     foreach (var body in sailor.GetComponentsInChildren<Collider>())
                         if (body.isTrigger) body.enabled = false;
-                Note($"FIXTURE {choice} fires at a stationary {target.Definition.Type}. Starboard broadside, 40m across, 1.4m longitudinal offset; no pumping or new flooding during each case.");
+                Note($"FIXTURE {choice} fires at a stationary {target.Definition.Type}. The manual low shot uses 40m and the repeated AI broadside uses {FloodedFireAiRange}m; both retain the 1.4m longitudinal offset.");
 
                 using (new AcceptanceCompanyFixture(target))
                 {
@@ -50,7 +51,7 @@ namespace Galleon
                         {
                             foreach (float fill in new[] { .90f, .98f })
                             {
-                                SetFloodedFireTarget(target, fill);
+                                SetFloodedFireTarget(target, fill, 40f);
                                 yield return FloodedFireLowShot(target);
                                 for (int i = 0; i < target.Rig.LeakInside.Length; i++)
                                     target.Flooding.Repair(i);
@@ -58,7 +59,7 @@ namespace Galleon
                         }
                     }
 
-                    SetFloodedFireTarget(target, .90f);
+                    SetFloodedFireTarget(target, .90f, FloodedFireAiRange);
                     yield return SampleFloodedFire(target, rotate: true);
 
                     if (type == ShipType.Brigantine)
@@ -69,7 +70,7 @@ namespace Galleon
 
                     for (int i = 0; i < target.Rig.LeakInside.Length; i++)
                         target.Flooding.Repair(i);
-                    SetFloodedFireTarget(target, 0f);
+                    SetFloodedFireTarget(target, 0f, FloodedFireAiRange);
                     yield return SampleFloodedFire(target, rotate: false);
                     yield return CheckCannonRange(target);
                 }
@@ -78,12 +79,12 @@ namespace Galleon
             }
         }
 
-        static void SetFloodedFireTarget(NavalShip target, float fill)
+        static void SetFloodedFireTarget(NavalShip target, float fill, float distance)
         {
             var flooding = target.Flooding;
             var setWater = typeof(HullFlooding).GetMethod("SetWater", FloodedFirePrivateInstance);
             setWater.Invoke(flooding, new object[] { Mathf.Lerp(flooding.DryHeight, flooding.SinkingHeight, fill) });
-            target.transform.SetPositionAndRotation(new Vector3(40f, -target.Draft, 1.4f), Quaternion.identity);
+            target.transform.SetPositionAndRotation(new Vector3(distance, -target.Draft, 1.4f), Quaternion.identity);
             Physics.SyncTransforms();
         }
 
@@ -307,6 +308,13 @@ namespace Galleon
             Require(company.ShotsFired > initialShots && Ship.HitsLanded > initialHits && impactRange >= 490f && impactRange <= 498f,
                 $"AI projectile hit the stationary {target.Definition.Type} {impactRange:F2}m from its cannon, " +
                 $"launches={company.ShotsFired - initialShots}, hits={Ship.HitsLanded - initialHits}");
+
+            if (Small)
+            {
+                PlaceRangeTarget(550f);
+                using (new AcceptanceCompanyFixture(Ship))
+                    yield return CheckMovingCannonRange();
+            }
         }
 
         IEnumerator CheckManualCannonRange()
@@ -316,18 +324,35 @@ namespace Galleon
             if (!Small) ApproachGun(gun);
             yield return Frames(3);
             Enter("右舷炮");
+            yield return FireAtRangeBoundary(index, gun, submerged: false);
+            yield return FireAtRangeBoundary(index, gun, submerged: true);
+            Leave();
+        }
+
+        IEnumerator FireAtRangeBoundary(int index, Transform gun, bool submerged)
+        {
             for (int frame = 0; frame < 320 && !Ship.IsLoaded(index); frame++)
             {
                 Crew.Tick(default, FloodedFireStep);
                 yield return null;
             }
-            Tick(new CrewCommand { Look = Vector2.up * 1000f });
-            Require(Crew.IsAiming && Ship.IsLoaded(index) && Crew.GunPitch == 26f,
-                $"player set the loaded {gun.name} to the 26 degree elevation limit");
-
-            // Sample the real round at 30 Hz, with the last unrestricted step crossing the cap.
-            const float rangeStep = 1f / 30f;
             Vector3 origin = gun.position;
+            float pitch = NavalShip.MaxGunPitch;
+            if (submerged)
+            {
+                // Choose a player-accessible shot that reaches the range edge in shallow water.
+                float flatTime = (500f - NavalShip.ShotSpawnOffset) / NavalShip.ShotSpeed;
+                Vector3 offset = Vector3.ProjectOnPlane(gun.forward, Vector3.up).normalized * 500f;
+                offset.y = -2.5f - origin.y + .5f * NavalShip.ShotDrop * flatTime * flatTime;
+                Vector3 local = gun.InverseTransformDirection(offset);
+                pitch = Mathf.Atan2(local.y, new Vector2(local.x, local.z).magnitude) * Mathf.Rad2Deg;
+            }
+            Tick(new CrewCommand { Look = Vector2.up * (submerged ? (pitch - Crew.GunPitch) / .085f : 1000f) });
+            Require(Crew.IsAiming && Ship.IsLoaded(index) && Mathf.Abs(Crew.GunPitch - pitch) < .01f &&
+                NavalShip.MaxGunPitch <= 6f && NavalShip.MaxShotRange == 500f,
+                $"loaded {gun.name} holds {Crew.GunPitch:F2}° for the {(submerged ? "underwater" : "airborne")} 500m cutoff");
+
+            const float rangeStep = 1f / 24f;
             Vector3 direction = NavalShip.ShotDirection(gun, Crew.GunYaw, Crew.GunPitch);
             Vector3 muzzle = origin + direction * NavalShip.ShotSpawnOffset;
             Vector3 launch = direction * NavalShip.ShotSpeed;
@@ -341,16 +366,31 @@ namespace Galleon
             Vector3 last = PointAtFrame(lastFrame), next = PointAtFrame(lastFrame + 1);
             float cutoff = Mathf.InverseLerp(HorizontalCannonRange(origin, last), HorizontalCannonRange(origin, next), NavalShip.MaxShotRange);
             Vector3 probe = Vector3.Lerp(last, next, (1f + cutoff) * .5f);
-            var dummy = CombatDummy.Create(transform, "Range limit collision probe",
-                transform.InverseTransformPoint(probe - Vector3.up * .90f));
+            using var targets = new CannonTargets();
+            targets.Add("Range limit collision probe", probe);
+            var dummy = targets[0];
             try
             {
                 Physics.SyncTransforms();
                 var rawContact = Physics.RaycastAll(last, (next - last).normalized, Vector3.Distance(last, next), ~0,
                     QueryTriggerInteraction.Collide).FirstOrDefault(hit => hit.collider.GetComponentInParent<CombatDummy>() == dummy);
                 float contactRange = HorizontalCannonRange(origin, rawContact.point);
-                Require(rawContact.collider && contactRange > NavalShip.MaxShotRange + .10f && rawContact.point.y > -6f,
+                Require(rawContact.collider && contactRange > 500.10f && rawContact.point.y > -6f &&
+                    (submerged ? rawContact.point.y < -.5f : rawContact.point.y > 1f),
                     $"unclipped last step would touch the active hurtbox at {contactRange:F2}m, height={rawContact.point.y:F2}m");
+
+                yield return null; // Let the camera and canvas draw the player's chosen elevation before firing.
+                var camera = game.MainCamera;
+                var viewport = camera.pixelRect;
+                var projectionAtLaunch = camera.projectionMatrix * camera.worldToCameraMatrix;
+                var reticle = game.transform.Find("航海界面/航行界面/炮位瞄点");
+                var aimPixels = new Vector2[5];
+                for (int i = 0; i < aimPixels.Length; i++)
+                {
+                    var tick = reticle.Find("Range" + (i + 1) * 100) as RectTransform;
+                    Require(tick && tick.gameObject.activeInHierarchy, $"player sees the {(i + 1) * 100}m tick before firing");
+                    aimPixels[i] = RectTransformUtility.WorldToScreenPoint(null, tick.position);
+                }
 
                 Time.captureDeltaTime = rangeStep;
                 Tick(new CrewCommand { FirePressed = true });
@@ -358,28 +398,118 @@ namespace Galleon
                 var gunnerField = typeof(RoundShot).GetField("gunner", FloodedFirePrivateInstance);
                 Require(shot && !Ship.IsLoaded(index) && (CrewDamageTarget)gunnerField.GetValue(shot) == Crew,
                     "the normal occupied cannon command launched the real player projectile");
+                Vector3 retired = Vector3.positiveInfinity;
+                shot.gameObject.AddComponent<RangeRetirementProbe>().Record = point => retired = point;
                 Vector3 previous = shot.transform.position;
-                float waterCrossing = 0f, furthest = 0f;
-                for (int frame = 0; shot && frame < 300; frame++)
+                int instance = shot.GetInstanceID(), crossed = 0;
+                void CheckCrossing(Vector3 current)
+                {
+                    float distance = (crossed + 1) * 100f;
+                    float endRange = HorizontalCannonRange(origin, current);
+                    if (crossed < aimPixels.Length && endRange >= distance - .001f)
+                    {
+                        float startRange = HorizontalCannonRange(origin, previous);
+                        Require(startRange < distance, $"observed projectile segment starts before {distance}m");
+                        var crossing = Vector3.Lerp(previous, current, Mathf.InverseLerp(startRange, endRange, distance));
+                        Vector2 ndc = projectionAtLaunch.MultiplyPoint(crossing);
+                        Vector2 pixel = viewport.min + Vector2.Scale(viewport.size, (ndc + Vector2.one) * .5f);
+                        float error = Vector2.Distance(pixel, aimPixels[crossed]);
+                        Require(error < 1.5f, $"player projectile {instance} crossed {distance}m at {pixel:F2}, " +
+                            $"launch tick {aimPixels[crossed]:F2}, error {error:F2}px");
+                        crossed++;
+                    }
+                    previous = current;
+                }
+                int first100 = 0, frames = 0;
+                float peak = origin.y;
+                for (; shot && frames < 100; frames++)
                 {
                     Vector3 point = shot.transform.position;
-                    furthest = Mathf.Max(furthest, HorizontalCannonRange(origin, point));
-                    if (previous.y > 0f && point.y <= 0f)
-                        waterCrossing = HorizontalCannonRange(origin, Vector3.Lerp(previous, point, previous.y / (previous.y - point.y)));
-                    previous = point;
+                    CheckCrossing(point);
+                    peak = Mathf.Max(peak, point.y);
+                    if (first100 == 0 && HorizontalCannonRange(origin, point) >= 100f) first100 = frames;
                     yield return null;
                 }
-                Require(!shot && waterCrossing >= 494f && waterCrossing <= NavalShip.MaxShotRange &&
-                    furthest >= 498f && furthest <= NavalShip.MaxShotRange + .02f && dummy.Health == CrewHealth.Maximum,
-                    $"26 degree manual round crossed sea level at {waterCrossing:F2}m from the cannon, " +
-                    $"furthest position={furthest:F2}m and the {contactRange:F2}m probe kept {dummy.Health} HP");
+                float range = HorizontalCannonRange(origin, retired);
+                Require(!float.IsInfinity(range), "recorded the real projectile's endpoint");
+                CheckCrossing(retired);
+                Require(crossed == aimPixels.Length, $"the same player projectile {instance} crossed all five displayed distances");
+                Require(!shot && Mathf.Abs(range - 500f) < .01f && dummy.Health == CrewHealth.Maximum &&
+                    (submerged ? retired.y < -.5f && retired.y > -6f : retired.y > 1f) &&
+                    first100 > 0 && first100 * rangeStep < .65f && frames * rangeStep < 3f && peak - origin.y < 42f,
+                    $"manual round reached 100m in {first100 * rangeStep:F2}s and retired at {range:F3}m, " +
+                    $"height={retired.y:F2}m, rise={peak - origin.y:F2}m, time={frames * rangeStep:F2}s; " +
+                    $"the {contactRange:F2}m witness kept {dummy.Health} HP");
             }
             finally
             {
                 Time.captureDeltaTime = FloodedFireStep;
-                Destroy(dummy.gameObject);
-                Leave();
             }
+        }
+
+        IEnumerator CheckMovingCannonRange()
+        {
+            // Keep the opposing hull and its crew past the range edge. The firing ship
+            // resumes ordinary sail motion under the same side-on player cannon.
+            for (int frame = 0; frame < 240 && FindAnyObjectByType<RoundShot>(); frame++)
+                yield return null;
+            Vector3 pivot = Ship.transform.TransformPoint(0f, 0f, Ship.Definition.PivotZ);
+            Ship.PlaceAtSea(pivot, 0f);
+            Ship.SetSailStep(2);
+            Ship.enabled = true;
+            for (int frame = 0; frame < 720 && Ship.Speed < 4f; frame++)
+                yield return null;
+            Require(!Ship.Anchored && Ship.Speed >= 4f, $"moving broadside fixture under sail at {Ship.Speed:F2}m/s");
+
+            int index = ApproachWeatherGun();
+            Transform gun = Ship.Rig.Guns[index];
+            yield return Frames(3);
+            Enter("右舷炮");
+            for (int frame = 0; frame < 320 && !Ship.IsLoaded(index); frame++)
+            {
+                Crew.Tick(default, FloodedFireStep);
+                yield return null;
+            }
+
+            Tick(new CrewCommand { Look = Vector2.up * 1000f });
+            // The broadside rolls with the deck. Choose an airborne range-edge sample
+            // from the live sight, then capture all launch measurements on that frame.
+            bool sightAvailable = Crew.TryGetGunSightPoint(500f, out var sight);
+            float initialHeight = sight.y;
+            double deadline = Time.timeAsDouble + 20d;
+            while (sightAvailable && sight.y <= 2f && Time.timeAsDouble < deadline)
+            {
+                yield return null;
+                sightAvailable = Crew.TryGetGunSightPoint(500f, out sight);
+            }
+            Require(sightAvailable && sight.y > 2f,
+                $"moving gun's predicted 500m endpoint is airborne: initial y={initialHeight:F3}m, launch y={sight.y:F3}m");
+            Vector3 origin = gun.position;
+            Vector3 direction = NavalShip.ShotDirection(gun, Crew.GunYaw, Crew.GunPitch);
+            Vector3 acrossBore = Vector3.Cross(Vector3.up, direction).normalized;
+            float sidewaysSpeed = Vector3.Dot(Ship.transform.forward * Ship.Speed, acrossBore);
+            float sightDrift = Vector3.Dot(sight - origin, acrossBore);
+            Require(sightAvailable && Mathf.Abs(HorizontalCannonRange(origin, sight) - 500f) < .01f &&
+                Mathf.Abs(sightDrift) > 5f && Mathf.Abs(sightDrift / sidewaysSpeed - 500f / NavalShip.ShotSpeed) < .06f,
+                $"500m sight point shifts {sightDrift:+0.00;-0.00}m with {sidewaysSpeed:+0.00;-0.00}m/s across the bore");
+
+            Tick(new CrewCommand { FirePressed = true });
+            var shot = FindAnyObjectByType<RoundShot>();
+            var gunnerField = typeof(RoundShot).GetField("gunner", FloodedFirePrivateInstance);
+            Require(shot && !Ship.IsLoaded(index) && (CrewDamageTarget)gunnerField.GetValue(shot) == Crew,
+                "the occupied cannon fired while the ship was sailing");
+            Vector3 retired = Vector3.positiveInfinity;
+            shot.gameObject.AddComponent<RangeRetirementProbe>().Record = point => retired = point;
+            for (int frame = 0; shot && frame < 240; frame++)
+                yield return null;
+            float range = HorizontalCannonRange(origin, retired);
+            float shipTravel = HorizontalCannonRange(origin, gun.position);
+            Require(!shot && Mathf.Abs(range - 500f) < .01f && retired.y > 1f && shipTravel > 5f &&
+                Vector3.Distance(sight, retired) < .02f,
+                $"sailing round retired at {range:F3}m from its launch gun position, " +
+                $"actual y={retired.y:F3}m, predicted y={sight.y:F3}m, " +
+                $"sight error={Vector3.Distance(sight, retired):F4}m, ship travelled {shipTravel:F2}m");
+            Leave();
         }
 
         static float HorizontalCannonRange(Vector3 origin, Vector3 point) =>
@@ -408,5 +538,11 @@ namespace Galleon
                 Ship.HitsLanded == hits && target.Flooding.ActiveLeaks == leaks,
                 $"open-water miss is removed at the 6m depth boundary, last two live depths={previousDepth:F2}m/{lastDepth:F2}m, next step would reach {nextDepth:F2}m");
         }
+    }
+
+    internal sealed class RangeRetirementProbe : MonoBehaviour
+    {
+        internal Action<Vector3> Record;
+        void OnDestroy() => Record?.Invoke(transform.position);
     }
 }

@@ -13,7 +13,7 @@ namespace Galleon
         const float PistolAimPhase = 14f / 36f, PistolFirePhase = 22f / 36f;
         const float PistolRecoilSeconds = .20f;
         // Both v3 clips sweep through the front between frames 6 and 35 of the 45-frame interval.
-        const float SlashContactPhase = 20.5f / 45f;
+        const float SlashContactPhase = 20.5f / 45f, CutlassSwingSpeed = 2f;
         readonly HashSet<CrewDamageTarget> slashVictims = new();
         string attackClip;
         float attackTime, attackLength, pistolCooldown;
@@ -44,7 +44,7 @@ namespace Galleon
             attackClip = nextSlashRight ? "CutlassSlashRight" : "CutlassSlash";
             nextSlashRight = !nextSlashRight;
             attackTime = 0f;
-            attackLength = sailor.ClipSeconds(attackClip);
+            attackLength = sailor.ClipSeconds(attackClip) / CutlassSwingSpeed;
             queuedSlash = appliedStrike = false;
             NavalAudio.Voice(this, SailorLine.Attack);
         }
@@ -191,6 +191,10 @@ namespace Galleon
         }
 
         bool TraceShot(Ray ray, float distance, out RaycastHit contact, out CrewDamageTarget victim)
+            => TraceShot(this, ray, distance, out contact, out victim);
+
+        internal static bool TraceShot(CrewDamageTarget shooter, Ray ray, float distance, out RaycastHit contact,
+            out CrewDamageTarget victim)
         {
             contact = default;
             victim = null;
@@ -202,7 +206,7 @@ namespace Galleon
                 // The trigger follows the visible body. The upright movement capsule can be elsewhere at a station.
                 if (target)
                 {
-                    if (target == this || target.Health <= 0 || !hit.collider.isTrigger) continue;
+                    if (target == shooter || target.Health <= 0 || !hit.collider.isTrigger) continue;
                 }
                 else if (hit.collider.isTrigger) continue;
                 closest = hit.distance;

@@ -6,7 +6,7 @@ namespace Galleon
     [DefaultExecutionOrder(120)]
     public sealed partial class CrewPlayer : CrewDamageTarget
     {
-        internal enum Role { Helm, Pump, Gun, Leak }
+        internal enum Role { Helm, Pump, Gun, Leak, Unhook, Swivel }
         internal const float CannonLoadSeconds = 5f;
         internal const float HullRepairSeconds = 3f;
 
@@ -27,7 +27,29 @@ namespace Galleon
         public bool ReadDeviceInput { get; set; } = true;
         public float GunYaw => gunYaw;
         public float GunPitch => gunPitch;
+        CannonShotFeedback lastGunShot;
+        internal CannonShotResult? GunShotResult => IsAiming && !ship.IsLoaded(active.index) ? lastGunShot?.Result : null;
+
+        internal bool TryGetGunSightPoint(float horizontalDistance, out Vector3 worldPoint)
+        {
+            worldPoint = default;
+            if (!IsAiming || !active.target || horizontalDistance < NavalShip.ShotSpawnOffset ||
+                horizontalDistance > NavalShip.MaxShotRange) return false;
+
+            Vector3 origin = active.target.position;
+            Vector3 direction = NavalShip.ShotDirection(active.target, gunYaw, gunPitch);
+            ship.GetShotLaunch(origin, direction, out var start, out var velocity);
+            if (!NavalShip.TryGetShotRangeTime(origin, start, velocity, horizontalDistance,
+                float.PositiveInfinity, out float travel)) return false;
+
+            worldPoint = start + NavalShip.ShotDisplacement(velocity, travel);
+            return true;
+        }
+
         internal override NavalShip AllegianceShip => homeShip;
+        internal override Vector3 CombatFoot => sailor != null ? sailor.Foot : transform.position;
+        internal void LeaveBoardingPost() { if (occupied) Leave(); }
+        bool CanContinueVoyage => homeShip && !voyageEnded && (homeShip.IsFleetShip || !homeShip.Flooding.IsSunk);
 
         private const int WorldMask = Physics.DefaultRaycastLayers;
         internal const float BodyHeight = 1.56f, BodyRadius = .215f, SkinWidth = .018f;
@@ -51,6 +73,8 @@ namespace Galleon
         {
             if (occupied) Leave();
             voyageEnded = false;
+            suicideHeldSeconds = 0d;
+            suicideConsumed = false;
             homeShip = owner;
             AssignVoice(0);
             sea = water ? water : FindFirstObjectByType<NavalWorld>();
@@ -83,6 +107,8 @@ namespace Galleon
             Add(Role.Helm, -1, rig.Helm, "舵轮");
             AddMany(Role.Pump, rig.Pumps, "舱底泵");
             AddMany(Role.Gun, rig.Guns, "舷炮");
+            for (int i = 0; i < rig.SwivelGuns.Length; i++)
+                Add(Role.Swivel, i, rig.SwivelGuns[i].Station, "旋转炮");
             AddMany(Role.Leak, rig.LeakInside, "船壳破口");
             safeFloor = owner.transform.InverseTransformPoint(rig.Spawn.position).y - 12f;
             if (rig.LeakInside != null && rig.LeakInside.Length > 0)
@@ -124,6 +150,7 @@ namespace Galleon
 
         private void StandOnDeck(Vector3 localFoot, float heading)
         {
+            vaultDeck = null;
             if (occupied) Leave();
             SetWeapon(CrewWeapon.None);
             motor.enabled = false;
@@ -147,13 +174,17 @@ namespace Galleon
 
         private void Update()
         {
-            if (!homeShip || homeShip.Flooding.IsSunk)
+            if (!CanContinueVoyage)
             {
                 StopMedicine();
                 SetRepairAudio(false);
                 return;
             }
-            if (Time.timeScale <= 0f) return;
+            if (Time.timeScale <= 0f)
+            {
+                CancelSuicideHold();
+                return;
+            }
             if (!ReadDeviceInput)
             {
                 UpdateLife();
@@ -168,20 +199,27 @@ namespace Galleon
         // The keyboard, replay checks and accessibility controls use this same path.
         public void Tick(CrewCommand command, float deltaTime)
         {
-            if (!homeShip || homeShip.Flooding.IsSunk || Time.timeScale <= 0f || deltaTime <= 0f) return;
-            if (UpdateLife()) return;
+            if (!CanContinueVoyage) return;
+            if (Time.timeScale <= 0f)
+            {
+                CancelSuicideHold();
+                return;
+            }
+            if (deltaTime <= 0f) return;
+            UpdateSuicide(command.SuicideHeld, deltaTime);
             float elapsedSeconds = deltaTime;
             deltaTime = Mathf.Min(deltaTime, 0.08f);
             Physics.SyncTransforms(); // Ship translation and listing precede all deck queries.
             didWork = false;
-            if (!IsAiming)
+            if (!IsAiming && !IsSwivelAiming)
             {
                 yaw = Mathf.Repeat(yaw + command.Look.x * 0.115f, 360f);
                 pitch = Mathf.Clamp(pitch - command.Look.y * 0.10f, -26f, 62f);
                 desiredDistance = Mathf.Clamp(desiredDistance - command.Zoom * 0.35f, 1.35f, 5.2f);
             }
 
-            if (!IsSwimming && ship != homeShip && ship.Flooding.IsSunk)
+            if (UpdateLife()) return;
+            if (!IsSwimming && ship.Flooding.IsSunk)
                 EnterSea();
             if (IsSwimming)
             {
@@ -193,6 +231,7 @@ namespace Galleon
                 Climb(command, deltaTime);
                 return;
             }
+            if (TickBoardingCrossing(command, deltaTime)) return;
 
             if (occupied)
             {
@@ -200,8 +239,8 @@ namespace Galleon
                 {
                     FinishWork(active.title + "已被淹没");
                 }
-                else if (command.UsePressed || active.role == Role.Helm && !MaySteer ||
-                    !IsAvailable(active) || !InReach(active, 1.7f, out _))
+                else if (command.UsePressed ||
+                    (active.role == Role.Helm && !MaySteer) || !IsAvailable(active) || !InReach(active, 1.7f, out _))
                 {
                     Leave();
                     Prompt = "";
@@ -227,6 +266,7 @@ namespace Galleon
             }
             float walked = Walk(command, deltaTime);
             if (IsDead) return;
+            BindLandingDeck();
             if ((IsJumping || verticalSpeed < 0f) && TryCatchLadder(MoveDirection(command.Move), deltaTime)) return;
             if (IsInOpenSea())
             {
@@ -245,25 +285,12 @@ namespace Galleon
                 if (deckLadder != null) Prompt += "    S  下梯";
                 if (command.UsePressed && CanTakePost(post) &&
                     (!ship.Company || ship.Company.TryTakePlayerPost(this, post.role, post.index)))
-                {
-                    SetWeapon(CrewWeapon.None);
-                    active = post;
-                    occupied = true;
-                    workPhase = 0f;
-                    gunYaw = 0f;
-                    gunPitch = 4f;
-                    hasStance = CrewStationFit.TryGetPose(ship, post.role, post.index, post.target, transform.position,
-                        out var foot, out var forward);
-                    if (hasStance)
-                    {
-                        stationFoot = transform.InverseTransformPoint(foot);
-                        stationFacing = ship.transform.InverseTransformDirection(forward);
-                    }
-                    FacePost(deltaTime);
-                    Operate(default, deltaTime, elapsedSeconds);
-                }
+                    EnterPost(post, deltaTime, elapsedSeconds);
             }
             else Prompt = deckLadder != null ? "S  下梯" : "";
+            if (!occupied && !IsJumping && ship.BoardingAlongside && ship.Company.TryBoardingPassage(out var rail) &&
+                (transform.localPosition - rail).sqrMagnitude < 2f * 2f)
+                Prompt += (Prompt.Length > 0 ? "    " : "") + "朝对面船舷移动可登船";
             bool firePistol = !occupied && TickCombat(command, elapsedSeconds, deltaTime);
             AnimateSailor(walked, deltaTime);
             if (firePistol)
@@ -271,6 +298,48 @@ namespace Galleon
                 Physics.SyncTransforms(); // Use the raised muzzle at this frame's actual deck position.
                 FirePistol();
             }
+        }
+
+        internal bool TryStartAtHelm()
+        {
+            if (!CanContinueVoyage || IsDead || ship != homeShip || !MaySteer) return false;
+            if (IsAtHelm) return true;
+            foreach (var post in stations)
+            {
+                if (post.role != Role.Helm ||
+                    !CrewStationFit.TryGetPose(ship, Role.Helm, -1, post.target, transform.position, out var foot, out var forward))
+                    continue;
+                if (occupied) Leave();
+                if (ship.Company && !ship.Company.TryTakePlayerPost(this, Role.Helm, -1)) return false;
+                var heading = ship.transform.InverseTransformDirection(forward);
+                var localFoot = ship.transform.InverseTransformPoint(foot);
+                StandOnDeck(localFoot + Vector3.up * SkinWidth, Mathf.Atan2(heading.x, heading.z) * Mathf.Rad2Deg);
+                EnterPost(post, 1f, 0f);
+                AnimateSailor(0f, 1f);
+                UpdateCamera(1f);
+                return true;
+            }
+            return false;
+        }
+
+        void EnterPost(Post post, float dt, float elapsed)
+        {
+            SetWeapon(CrewWeapon.None);
+            active = post;
+            occupied = true;
+            workPhase = 0f;
+            gunYaw = 0f;
+            gunPitch = 0f;
+            if (post.role == Role.Swivel) ReadSwivelAim(post.index);
+            hasStance = CrewStationFit.TryGetPose(ship, post.role, post.index, post.target, transform.position,
+                out var foot, out var forward);
+            if (hasStance)
+            {
+                stationFoot = transform.InverseTransformPoint(foot);
+                stationFacing = ship.transform.InverseTransformDirection(forward);
+            }
+            FacePost(dt);
+            Operate(default, dt, elapsed);
         }
 
         private void AnimateSailor(float walked, float dt)
@@ -281,7 +350,7 @@ namespace Galleon
                 stride = Mathf.Repeat(stride + walked / 1.6f, 1f);
                 bool moving = IsJumping || walked > .0005f;
                 if (Weapon == CrewWeapon.Pistol) PosePistol(moving, dt);
-                else if (attackClip != null) sailor.Pose(attackClip, attackTime / attackLength, dt);
+                else if (attackClip != null) sailor.Pose(attackClip, attackTime / attackLength, dt * CutlassSwingSpeed);
                 else if (Weapon == CrewWeapon.Cutlass && !moving) sailor.Pose("CutlassSlash", 0f, dt);
                 else sailor.Pose(moving ? "Run" : "Idle", stride, dt);
                 return;
@@ -292,10 +361,11 @@ namespace Galleon
             {
                 Role.Helm => small ? "HelmSmall" : "HelmMedium",
                 Role.Gun when small => "GunSmall",
+                Role.Swivel => small ? "GunSmall" : "GunMediumUpper",
                 Role.Gun => ship.Rig.transform.InverseTransformPoint(active.target.position).y < ship.Definition.Data.mainDeck
                     ? "GunMediumLower" : "GunMediumUpper",
                 Role.Pump => small ? "PumpSmall" : "PumpMedium",
-                Role.Leak => "Repair",
+                Role.Leak or Role.Unhook => "Repair",
                 _ => "Idle"
             };
             sailor.Pose(clip, workPhase, dt);
@@ -313,9 +383,11 @@ namespace Galleon
 
         private string ApproachPrompt(Post post)
         {
+            if (post.role == Role.Unhook) return "E  拆除钩爪（10秒）";
             if (post.role == Role.Helm) return MaySteer ? "E  掌舵" : "舵轮仅限本船船长";
             if (post.role == Role.Pump) return NeedsPumping ? "E  使用舱底泵排水" : "舱底泵  舱水已排干";
             if (post.role == Role.Leak) return "E  修补船壳破口";
+            if (post.role == Role.Swivel) return "E  瞄准" + post.title;
             if (post.role == Role.Gun)
             {
                 if (ship.IsGunSubmerged(post.index)) return post.title + "已被淹没";
@@ -326,11 +398,19 @@ namespace Galleon
 
         private bool IsAvailable(Post post)
         {
-            return post.target && (post.role != Role.Leak || ship.Flooding.IsLeaking(post.index));
+            if (post.role == Role.Swivel) return ship == homeShip && !ship.IsBoarding && !ship.Flooding.IsSunk && post.target;
+            if (ship.IsBoarding && (post.role == Role.Helm || post.role == Role.Gun)) return false;
+            return post.target && (post.role != Role.Unhook || ship.IsBoarding) &&
+                (post.role != Role.Leak || ship.Flooding.IsLeaking(post.index));
         }
 
         private bool InReach(Post post, float range, out float distance)
         {
+            if (post.role == Role.Swivel)
+            {
+                distance = Vector3.Distance(transform.position + ship.transform.up * .9f, post.target.position);
+                return distance <= range;
+            }
             return CanReach(transform.position, ship.transform.up, post.target, post.role == Role.Leak, range, out distance);
         }
 
@@ -364,14 +444,47 @@ namespace Galleon
         private bool Nearest(out Post result)
         {
             result = default;
+            if (ship.IsBoarding && ship.Company && ship.Company.HookWork)
+            {
+                var hook = new Post { role = Role.Unhook, index = -1, target = ship.Company.HookWork, title = "钩爪" };
+                if (InReach(hook, InteractionRange, out _)) { result = hook; return true; }
+            }
             float best = float.PositiveInfinity;
+            Post swivel = default;
+            float swivelDistance = float.PositiveInfinity;
             foreach (Post p in stations)
             {
                 if (!IsAvailable(p) || !InReach(p, InteractionRange, out float distance)) continue;
                 if (p.role == Role.Leak && !CanSeePatch(p.target.position)) continue;
+                if (p.role == Role.Swivel)
+                {
+                    if (distance < swivelDistance)
+                    {
+                        swivelDistance = distance;
+                        swivel = p;
+                    }
+                    continue;
+                }
                 if (distance >= best) continue;
                 best = distance;
                 result = p;
+            }
+            // A sailor facing a reachable breach must still be able to repair it beside a swivel.
+            if (swivel.target && result.role != Role.Leak)
+            {
+                // Only adjacent guns compete for the player's gaze. Other jobs keep their reach ordering.
+                if (result.role == Role.Gun)
+                {
+                    Vector3 eye = transform.position + ship.transform.up * 1.34f;
+                    Vector3 look = transform.rotation * Quaternion.Euler(pitch, yaw, 0f) * Vector3.forward;
+                    best -= .4f * Vector3.Dot(look, (result.target.position - eye).normalized);
+                    swivelDistance -= .4f * Vector3.Dot(look, (swivel.target.position - eye).normalized);
+                }
+                if (swivelDistance < best)
+                {
+                    result = swivel;
+                    return true;
+                }
             }
             return !float.IsInfinity(best);
         }
@@ -458,38 +571,39 @@ namespace Galleon
             string action;
             switch (active.role)
             {
+                case Role.Swivel:
+                    OperateSwivel(command);
+                    return;
                 case Role.Helm:
                     ship.SetHelm(command.Move.x);
                     if (command.SailChange != 0) ship.ChangeSail(command.SailChange);
                     didWork = Mathf.Abs(command.Move.x) > .05f || command.SailChange != 0;
-                    action = ship.SailStep switch
-                    {
-                        0 => "A/D 转舵   W 起锚放半帆",
-                        1 => "A/D 转舵   W 放满帆   S 收帆下锚",
-                        _ => "A/D 转舵   S 收至半帆"
-                    };
+                    action = "A/D 转舵   W 加速   S 减速（停船）";
                     break;
                 case Role.Gun:
                     gunYaw = Mathf.Clamp(gunYaw + command.Look.x * .10f + command.Move.x * dt * 24f, -24f, 24f);
-                    gunPitch = Mathf.Clamp(gunPitch + command.Look.y * .085f + command.Move.y * dt * 18f, -5f, 26f);
+                    gunPitch = Mathf.Clamp(gunPitch + command.Look.y * .085f + command.Move.y * dt * 18f,
+                        -5f, NavalShip.MaxGunPitch);
                     if (!ship.IsLoaded(active.index))
                     {
                         if (AdvanceWork(CannonLoadSeconds, elapsedSeconds))
                         {
-                            ship.Load(active.index);
+                            ship.Load(active.index, this);
+                            lastGunShot = null;
                             HoldProgress = 0f;
                         }
                     }
                     else if (command.FirePressed)
                     {
-                        ship.Fire(active.index, gunYaw, gunPitch, this);
+                        lastGunShot = new CannonShotFeedback();
+                        ship.Fire(active.index, gunYaw, gunPitch, this, lastGunShot);
                         HoldProgress = 0f;
                     }
                     action = ship.IsLoaded(active.index) ? "鼠标  瞄准   左键 / 空格  开炮" : "正在装填";
                     break;
                 case Role.Pump:
                     // Drain and ingress use the same elapsed time, even on a long movement frame.
-                    ship.Flooding.Pump(elapsedSeconds);
+                    ship.Flooding.Pump(elapsedSeconds, this);
                     if (!NeedsPumping)
                     {
                         FinishWork("舱底泵  舱水已排干");
@@ -500,9 +614,19 @@ namespace Galleon
                     int percent = Mathf.CeilToInt(HoldProgress * 100f);
                     action = percent == 0 ? "排水中   船壳仍在漏水" : $"排水中   舱水 {percent}%";
                     break;
+                case Role.Unhook:
+                    SetRepairAudio(true);
+                    if (AdvanceWork(ShipCompany.UnhookSeconds, elapsedSeconds) && ship.TryDetachGrapple(this))
+                    {
+                        if (occupied) Leave();
+                        Prompt = "已拆除钩爪";
+                        return;
+                    }
+                    action = "正在拆除钩爪";
+                    break;
                 default:
                     SetRepairAudio(true);
-                    if (AdvanceWork(HullRepairSeconds, elapsedSeconds) && ship.Flooding.Repair(active.index))
+                    if (AdvanceWork(HullRepairSeconds, elapsedSeconds) && ship.Flooding.Repair(active.index, this))
                     {
                         FinishWork("已封堵破口");
                         return;
@@ -512,7 +636,7 @@ namespace Galleon
             }
             if (didWork) workPhase = Mathf.Repeat(workPhase + dt * 1.35f, 1f);
             if (active.role == Role.Pump) ship.Rig.SetPumpStroke(active.index, workPhase);
-            Prompt = action + "     E  离开";
+            Prompt = action + "   E 离开";
         }
 
         private bool AdvanceWork(float duration, float dt)
@@ -547,11 +671,17 @@ namespace Galleon
 
         private void Leave()
         {
+            lastGunShot = null;
             SetRepairAudio(false);
             if (ship.Company) ship.Company.ReleasePlayerPost(this);
             if (active.role == Role.Helm) ship.SetHelm(0f);
             if (active.role == Role.Pump) ship.Rig.SetPumpStroke(active.index, 0f);
-            if (IsAiming) cameraDistance = 0f;
+            if (IsSwivelAiming)
+            {
+                if (!ship.HasGrappleOnSwivel(active.index)) ship.Rig.SwivelGuns[active.index].ResetAim();
+                sailor.SetVisible(true);
+            }
+            if (IsAiming || IsSwivelAiming) cameraDistance = 0f;
             occupied = false;
             hasStance = false;
             didWork = false;
@@ -561,7 +691,7 @@ namespace Galleon
         private void LateUpdate()
         {
             sailor?.ApplyPistolAim();
-            if (homeShip && view && !voyageEnded && !homeShip.Flooding.IsSunk) UpdateCamera(Time.unscaledDeltaTime);
+            if (view && CanContinueVoyage) UpdateCamera(Time.unscaledDeltaTime);
         }
 
         static readonly float[] CabinViewOffsets = { 0f, 25f, -25f, 50f, -50f, 80f, -80f, 120f, -120f, 180f };
@@ -613,6 +743,15 @@ namespace Galleon
         private void UpdateCamera(float dt)
         {
             Vector3 up = transform.up;
+            if (IsSwivelAiming)
+            {
+                var muzzle = ship.Rig.SwivelGuns[active.index].Muzzle;
+                view.fieldOfView = 52f;
+                view.transform.SetPositionAndRotation(muzzle.position + muzzle.forward * .06f,
+                    Quaternion.LookRotation(muzzle.forward, up));
+                sailor.SetVisible(false);
+                return;
+            }
             if (IsAiming)
             {
                 Vector3 barrel = NavalShip.ShotDirection(active.target, gunYaw, gunPitch);
@@ -624,7 +763,7 @@ namespace Galleon
             }
 
             bool cabin = InSloopCabin();
-            float orbitPitch = IsDead ? Mathf.Clamp(pitch, 13f, 38f) : IsSwimming ? Mathf.Max(3f, pitch) : pitch;
+            float orbitPitch = IsDead || IsSwimming ? Mathf.Max(3f, pitch) : pitch;
             Quaternion rotation = transform.rotation * Quaternion.Euler(orbitPitch, yaw, 0f);
             Vector3 pivot = sailor.Foot + up * (IsDead ? .32f : IsSwimming ? .36f : cabin ? 1.10f : 1.34f);
             Vector3 arm = cabin ? CabinCameraArm : new Vector3(.16f, .06f, -desiredDistance);
@@ -670,6 +809,8 @@ namespace Galleon
 
         protected override void OnDisable()
         {
+            if (IsSwivelAiming && ship) FinishWork("");
+            CancelSuicideHold();
             StopMedicine();
             base.OnDisable();
         }

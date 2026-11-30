@@ -15,7 +15,7 @@ namespace Galleon
             foreach (var choice in new[] { ShipType.Sloop, ShipType.Brigantine })
             {
                 type = choice;
-                Click(game.Menu.GetShipButton(type));
+                yield return SelectDuelShip(type);
                 Click(game.Menu.StartButton);
                 Note("FIXTURE isolated player animation and repair cases preserve the authored motion and damage sites.");
                 using var companyFixture = new AcceptanceCompanyFixture(Ship, game.Navy);
@@ -101,7 +101,7 @@ namespace Galleon
                 yield return Frames(3);
                 Vector3 orbit = Ship.transform.InverseTransformDirection(game.MainCamera.transform.forward);
                 yield return UseKey();
-                CheckGunView(Ship.Rig.Guns[gunIndex], 0f, 4f);
+                CheckGunView(Ship.Rig.Guns[gunIndex], 0f, 0f);
                 Require(!SailorDrawable(body) && !SailorDrawable(hammer), "gun first person hides the R06 body and tool");
                 yield return UseKey();
                 CheckOrbit(orbit);
@@ -212,18 +212,25 @@ namespace Galleon
         {
             float timeScale = Time.timeScale;
             bool crewEnabled = Crew.enabled;
+            bool hammerHidden = hammer.forceRenderingOff;
+            var camera = game.MainCamera;
+            var previousTarget = camera.targetTexture;
+            var previousActive = RenderTexture.active;
+            var target = new RenderTexture(1280, 720, 24, RenderTextureFormat.ARGB32);
             Texture2D withTool = null, withoutTool = null;
             try
             {
                 Time.timeScale = 0f;
                 Crew.enabled = false;
                 yield return new WaitForEndOfFrame();
-                withTool = ScreenCapture.CaptureScreenshotAsTexture();
-                Vector3 center = game.MainCamera.WorldToScreenPoint(hammer.bounds.center);
+                Require(target.Create(), "created the offscreen camera target for the repair hammer");
+                camera.targetTexture = target;
+                withTool = RenderScreenshot(camera, target);
+                Vector3 center = camera.WorldToScreenPoint(hammer.bounds.center);
                 hammer.forceRenderingOff = true;
-                yield return null;
-                yield return new WaitForEndOfFrame();
-                withoutTool = ScreenCapture.CaptureScreenshotAsTexture();
+                withoutTool = RenderScreenshot(camera, target);
+                Require(ScreenshotColors(withTool) > 30 && ScreenshotColors(withoutTool) > 30,
+                    "rendered both repair frames with the same camera and pose");
                 var drawn = withTool.GetPixels32();
                 var hidden = withoutTool.GetPixels32();
                 int visible = 0;
@@ -239,11 +246,15 @@ namespace Galleon
             }
             finally
             {
-                hammer.forceRenderingOff = false;
+                hammer.forceRenderingOff = hammerHidden;
                 Crew.enabled = crewEnabled;
                 Time.timeScale = timeScale;
+                camera.targetTexture = previousTarget;
+                RenderTexture.active = previousActive;
                 if (withTool) Destroy(withTool);
                 if (withoutTool) Destroy(withoutTool);
+                target.Release();
+                Destroy(target);
             }
         }
 

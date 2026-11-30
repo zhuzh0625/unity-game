@@ -15,6 +15,7 @@ namespace Galleon
         readonly Vector2[] corners = new Vector2[PlaneCount];
 
         internal float Radius { get; }
+        internal IReadOnlyList<Vector2> Corners => corners;
 
         internal static HullFootprint For(GalleonRig rig)
         {

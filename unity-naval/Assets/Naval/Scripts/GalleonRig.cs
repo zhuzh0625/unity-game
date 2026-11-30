@@ -11,6 +11,7 @@ namespace Galleon
         public Transform[] Pumps, Guns, LeakInside, LeakOutside;
         public MeshFilter[] OuterPlanking, InnerPlanking;
         public ShipDefinition Definition { get; private set; }
+        public SwivelGun[] SwivelGuns { get; private set; }
         internal Texture2D SectionTexture { get; private set; }
         Transform wheel;
         Transform[] levers;
@@ -55,6 +56,7 @@ namespace Galleon
             Helm = Marker(measures.helm);
             Pumps = Markers(measures.pumps, "Pumps");
             Guns = Markers(measures.guns,"Guns");
+            BindSwivels(measures.swivelGuns);
             LeakInside = Markers(measures.inside,"Inside");
             LeakOutside = Markers(measures.outside,"Outside");
         }
@@ -77,6 +79,106 @@ namespace Galleon
             for (int i = 0; i < result.Length; i++)
                 result[i] = Point(marks[i].name,marks[i].position,marks[i].forward,groupTransform);
             return result;
+        }
+
+        void BindSwivels(SwivelGunMark[] marks)
+        {
+            SwivelGuns = new SwivelGun[marks?.Length ?? 0];
+            for (int i = 0; i < SwivelGuns.Length; i++)
+            {
+                var mark = marks[i];
+                var pivot = transform.Find(mark.name + "_Pivot");
+                var barrel = transform.Find(mark.name + "_Barrel");
+                if (!pivot || !barrel || !transform.Find(mark.name + "_Base"))
+                    throw new InvalidOperationException("Missing swivel gun meshes: " + mark.name);
+
+                // Meshes are baked in the ship frame with separate yaw and elevation origins.
+                barrel.localPosition -= pivot.localPosition;
+                barrel.SetParent(pivot, false);
+                var station = Point(mark.name, mark.position, mark.forward);
+                var muzzle = Point(mark.name + "_Muzzle",
+                    mark.muzzle - pivot.localPosition - barrel.localPosition, mark.muzzleForward, barrel);
+                SwivelGuns[i] = new SwivelGun(station, pivot, barrel, muzzle);
+            }
+        }
+
+        public sealed class SwivelGun
+        {
+            public Transform Station { get; }
+            public Transform Pivot { get; }
+            public Transform Muzzle { get; }
+            public Vector3 RestForward => Station.forward;
+            public float RestYawDegrees { get; }
+            public float RestPitchDegrees { get; }
+            public float MinYawDegrees { get; }
+            public float MaxYawDegrees { get; }
+            public float MinPitchDegrees => -15f;
+            public float MaxPitchDegrees => 30f;
+            readonly Transform barrel;
+            readonly Vector3 restHeading, pitchAxis;
+
+            internal SwivelGun(Transform station, Transform pivot, Transform barrel, Transform muzzle)
+            {
+                Station = station;
+                Pivot = pivot;
+                Muzzle = muzzle;
+                this.barrel = barrel;
+                var muzzleForward = muzzle.localRotation * Vector3.forward;
+                restHeading = Vector3.ProjectOnPlane(muzzleForward, Vector3.up).normalized;
+                pitchAxis = Vector3.Cross(Vector3.up, restHeading);
+                RestYawDegrees = Mathf.Atan2(restHeading.x, restHeading.z) * Mathf.Rad2Deg;
+                RestPitchDegrees = Elevation(muzzleForward);
+                bool starboard = pivot.localPosition.x > 0f;
+                MinYawDegrees = (starboard ? 0f : -180f) - RestYawDegrees;
+                MaxYawDegrees = (starboard ? 180f : 0f) - RestYawDegrees;
+            }
+
+            /// <summary>Yaw starts at the authored heading. Pitch is the elevation above the ship plane.</summary>
+            public void AimLocal(float yawDegrees, float pitchDegrees)
+            {
+                float yaw = Mathf.Clamp(yawDegrees, MinYawDegrees, MaxYawDegrees);
+                float pitch = Mathf.Clamp(pitchDegrees, MinPitchDegrees, MaxPitchDegrees);
+                Pivot.localRotation = Quaternion.AngleAxis(yaw, Vector3.up);
+                barrel.localRotation = PitchRotation(pitch);
+            }
+
+            public void Aim(Vector3 worldDirection)
+            {
+                if (worldDirection.sqrMagnitude < .000001f) return;
+                GetAimRotations(worldDirection, out var yaw, out var pitch);
+                Pivot.localRotation = yaw;
+                barrel.localRotation = pitch;
+            }
+
+            internal Vector3 MuzzleAtAim(Vector3 worldDirection)
+            {
+                // Both mesh pivots are authored in metres. Preview the muzzle without
+                // moving a barrel while the company compares possible targets.
+                GetAimRotations(worldDirection, out var yaw, out var pitch);
+                Vector3 barrelTip = barrel.localPosition + pitch * Muzzle.localPosition;
+                return Pivot.parent.TransformPoint(Pivot.localPosition + yaw * barrelTip);
+            }
+
+            void GetAimRotations(Vector3 worldDirection, out Quaternion yaw, out Quaternion pitch)
+            {
+                Vector3 direction = Pivot.parent.InverseTransformDirection(worldDirection.normalized);
+                Vector3 heading = Vector3.ProjectOnPlane(direction, Vector3.up);
+                yaw = heading.sqrMagnitude > .000001f
+                    ? Quaternion.AngleAxis(Vector3.SignedAngle(restHeading, heading, Vector3.up), Vector3.up)
+                    : Pivot.localRotation;
+                pitch = PitchRotation(Elevation(direction));
+            }
+
+            Quaternion PitchRotation(float elevation) => Quaternion.AngleAxis(RestPitchDegrees - elevation, pitchAxis);
+
+            static float Elevation(Vector3 direction) =>
+                Mathf.Atan2(direction.y, new Vector2(direction.x, direction.z).magnitude) * Mathf.Rad2Deg;
+
+            public void ResetAim()
+            {
+                Pivot.localRotation = Quaternion.identity;
+                barrel.localRotation = Quaternion.identity;
+            }
         }
 
         public void SetPumpStroke(int index,float phase01)

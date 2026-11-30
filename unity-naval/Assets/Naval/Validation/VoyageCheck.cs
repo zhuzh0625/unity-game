@@ -392,6 +392,7 @@ namespace Galleon
             companyFixture.Dispose();
             hud.DefeatMenuButton.onClick.Invoke();
             Check(game.IsInMenu && Time.timeScale == 1 && !game.WonVoyage, "victory button returns to fleet selection", "");
+            game.Menu.DuelButton.onClick.Invoke();
             game.Menu.StartButton.onClick.Invoke();
             ship = game.Pirate;
             crew = game.Crew;
