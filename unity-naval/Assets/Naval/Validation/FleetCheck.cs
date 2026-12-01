@@ -27,7 +27,7 @@ namespace Galleon
         public void Begin(NavalGame session, string directory, bool sailorOnly = false)
         {
             StartCheck(session, directory, sailorOnly ? "sailor-check" : "fleet-check",
-                sailorOnly ? "Deckhand R06" : "Fleet", sailorOnly ? RunSailor() : Run());
+                sailorOnly ? "Deckhand R07" : "Fleet", sailorOnly ? RunSailor() : Run());
         }
 
         public static void BeginBoarding(NavalGame session, string directory)
@@ -126,7 +126,7 @@ namespace Galleon
                 CheckVoyagePair();
                 CheckNewVoyageGuns();
                 Crew.ReadDeviceInput = false;
-                string source = Small ? "Small_Sloop_R07.blend" : "Medium_Brigantine_R08.blend";
+                string source = Small ? "Small_Sloop_R07_WeatheringTrial_Ammo.blend" : "Medium_Brigantine_R08_WeatheringTrial_Ammo.blend";
                 foreach (var vessel in new[] { Ship, game.Navy })
                 {
                     var data = vessel.Definition.Data;
@@ -349,7 +349,8 @@ namespace Galleon
                 hud.ManualBackButton.GetComponentInChildren<TMP_Text>()?.text == "返回" && text.Contains("航海手册") &&
                 text.Contains("移动与登船") && text.Contains("手持物品") && text.Contains("船上岗位") &&
                 text.Contains("WASD") && text.Contains("Shift") && text.Contains("舵轮") && text.Contains("舷炮") && text.Contains("舱底泵") &&
-                text.Contains("按 E 接手，鼠标瞄准，左键发钩"),
+                text.Contains("弹药箱按 E") && text.Contains("4 钩爪") && text.Contains("先装火药") &&
+                text.Contains("鼠标瞄准，左键发射") && text.Contains("旋转炮射程 200 米"),
                 "manual shows its title, Back action, and the common movement, equipment and station controls");
 
             if (game.IsFleetBattle)
@@ -523,6 +524,13 @@ namespace Galleon
             yield return new WaitForEndOfFrame();
         }
 
+        internal static IEnumerator WaitForBroadsideDischarge(NavalShip vessel, int gun)
+        {
+            double deadline = Time.timeAsDouble + 1d;
+            while (vessel.IsIgniting(gun) && Time.timeAsDouble < deadline)
+                yield return new WaitForEndOfFrame();
+        }
+
         void ApproachGun(Transform gun)
         {
             var foot = Ship.transform.InverseTransformPoint(gun.position - gun.forward * (Small ? .32f : .55f));
@@ -682,8 +690,7 @@ namespace Galleon
             int index = ApproachWeatherGun();
             var gun = Ship.Rig.Guns[index];
             yield return Frames(3);
-            Enter("右舷炮");
-            yield return Frames(CannonLoadFrames);
+            yield return PreparePlayerGun(index, CannonAmmo.Round);
             Require(Ship.IsLoaded(index) && Crew.IsAiming,"selected gun loaded through crew action " + gun.name);
             yield return new WaitForEndOfFrame();
             CheckGunView(gun, 0f, 0f);
@@ -704,6 +711,7 @@ namespace Galleon
             Require(ReticleVisible && targetInView.z > 0f && targetInView.x > 0f && targetInView.x < 1f &&
                 targetInView.y > 0f && targetInView.y < 1f, "the photographed enemy hull aim point is inside the gun viewport");
             yield return UseKey(Key.Space);
+            yield return WaitForBroadsideDischarge(Ship, index);
             Require(Crew.IsAiming && !Crew.IsJumping && !Ship.IsLoaded(index) && FindAnyObjectByType<RoundShot>(),
                 $"Space at occupied gun fired projectile pitch={pitch:F1} yaw={yaw:F1}");
             yield return Frames(33);

@@ -17,8 +17,7 @@ namespace Galleon
                 var sea = new Vector3(920f, 0f, -280f);
                 Ship.PlaceAtSea(sea, 0f);
                 defender.PlaceAtSea(sea + Vector3.right * 15f, 0f);
-                int swivel = System.Array.FindIndex(Ship.Rig.SwivelGuns,
-                    gun => Ship.transform.InverseTransformPoint(gun.Pivot.position).x > 0f);
+                int gun = StarboardGun(Ship);
                 var hook = defender.Rig.LeakOutside[1];
                 var attacker = Ship.Company.Mates[0];
                 var victim = defender.Company.Mates[0];
@@ -32,7 +31,7 @@ namespace Galleon
                 foreach (var mate in Ship.Company.Mates.Concat(defender.Company.Mates))
                     if (!mate.enabled) CannonHurtbox(mate).enabled = false;
                 Physics.SyncTransforms();
-                Require(swivel >= 0 && Ship.TryAttachGrapple(defender, swivel, hook.position, hook.forward),
+                Require(gun >= 0 && LaunchFixtureHook(Ship, gun) && Ship.TryAttachGrapple(defender, gun, hook.position, hook.forward),
                     "crew exercise attaches the actual two sloop companies");
                 fresh.TakeDamage(fresh.Health);
                 Require(predead.RespawnSecondsRemaining > 59.9f && fresh.RespawnSecondsRemaining > 59.9f &&
@@ -96,7 +95,7 @@ namespace Galleon
 
                 Crew.TakeDamage(Crew.Health);
                 Require(Crew.IsDead && Crew.RespawnSecondsRemaining <= 10f &&
-                    Ship.TryAttachGrapple(defender, swivel, hook.position, hook.forward) && Crew.RespawnSecondsRemaining > 59.9f,
+                    LaunchFixtureHook(Ship, gun) && Ship.TryAttachGrapple(defender, gun, hook.position, hook.forward) && Crew.RespawnSecondsRemaining > 59.9f,
                     "a player who died on another deck also restarts at sixty seconds when their mother ship is hooked");
                 yield return BattleWait(59f);
                 Require(Crew.IsDead && Crew.RespawnSecondsRemaining > 0f, "the player remains down through the 59th second");
@@ -124,11 +123,10 @@ namespace Galleon
                 var sea = new Vector3(920f, 0f, -280f);
                 Ship.PlaceAtSea(sea, 0f);
                 defender.PlaceAtSea(sea + Vector3.right * 15f, 0f);
-                int swivel = System.Array.FindIndex(Ship.Rig.SwivelGuns,
-                    gun => Ship.transform.InverseTransformPoint(gun.Pivot.position).x > 0f);
+                int gun = StarboardGun(Ship);
                 var hit = defender.Rig.LeakOutside[1];
                 Physics.SyncTransforms();
-                Require(swivel >= 0 && Ship.TryAttachGrapple(defender, swivel, hit.position, hit.forward),
+                Require(gun >= 0 && LaunchFixtureHook(Ship, gun) && Ship.TryAttachGrapple(defender, gun, hit.position, hit.forward),
                     "the outnumbered defender exercise starts with both ships attached");
                 var survivor = defender.Company.Mates.First(mate => mate.Duty == CrewDuty.DamageControl);
                 foreach (var mate in defender.Company.Mates)
@@ -189,10 +187,9 @@ namespace Galleon
                 water.SendMessage("SetWater", water.DryHeight + .22f);
                 float level = water.WaterHeight;
                 int leaks = water.ActiveLeaks;
-                int swivel = System.Array.FindIndex(Ship.Rig.SwivelGuns,
-                    gun => Ship.transform.InverseTransformPoint(gun.Pivot.position).x > 0f);
+                int gun = StarboardGun(Ship);
                 var hit = defender.Rig.LeakOutside[0];
-                Require(leaks > 0 && swivel >= 0 && Ship.TryAttachGrapple(defender, swivel, hit.position, hit.forward),
+                Require(leaks > 0 && gun >= 0 && LaunchFixtureHook(Ship, gun) && Ship.TryAttachGrapple(defender, gun, hit.position, hit.forward),
                     "opposite-heading mixed hulls attach with real damage aboard the brigantine");
                 Ship.Company.enabled = true;
                 bool boarded = false, pumped = false, repaired = false, armed = false;

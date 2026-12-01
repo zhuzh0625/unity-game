@@ -24,12 +24,17 @@ Material:
   m_SavedProperties:
     serializedVersion: 3
     m_TexEnvs:
+    - _WeatherMap:
+        m_Texture: {fileID: 2800000, guid: f6dc0271a0b6e3f4e9dda59259ef432c, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
     - _BaseMap:
         m_Texture: {fileID: 2800000, guid: d6d8971492b4ebf478a6eebbbb6dee4e, type: 3}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
+    - _WeatherEnabled: 1
     - _Cull: 2
     m_Colors:
     - _BaseColor: {r: 1, g: 1, b: 1, a: 1}

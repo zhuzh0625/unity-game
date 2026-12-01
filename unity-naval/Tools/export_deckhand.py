@@ -1,6 +1,6 @@
-"""Export the R06 rig without writing to the source .blend.
+"""Export the R07 rig without writing to the source .blend.
 
-blender --background --factory-startup --python-exit-code 1 --python Tools/export_deckhand.py -- path/to/Deckhand_R06.blend path/to/medicine-bottle-v2.blend
+blender --background --factory-startup --python-exit-code 1 --python Tools/export_deckhand.py -- path/to/Deckhand_R07.blend path/to/medicine-bottle-v2.blend
 """
 from math import cos, pi, radians, sin, sqrt, tau
 from pathlib import Path
@@ -16,6 +16,10 @@ POSES = (
     ("GunSmall", 3, 0), ("GunMediumUpper", 3, 1), ("GunMediumLower", 3, 2),
     ("PumpSmall", 4, 0), ("PumpMedium", 4, 1), ("Repair", 5, 0), ("Swim", 6, 0),
     ("Prone", 7, 0),
+    ("CarryRoundIdle", 8, 0), ("CarryRoundRun", 9, 0),
+    ("CarryGrapeIdle", 10, 0), ("CarryGrapeRun", 11, 0),
+    ("CarryGrappleIdle", 12, 0), ("CarryGrappleRun", 13, 0),
+    ("CarryPowderIdle", 14, 0), ("CarryPowderRun", 15, 0),
 )
 
 ATTACK_START = len(POSES) * 25
@@ -303,7 +307,18 @@ def export(source, medicine_source):
     assert len(rig.data.bones) == 15
     assert sum(len(o.data.polygons) for o in (body, tool)) == 979
     stations = rig.id_properties_ui("Station").as_dict()["items"]
-    assert tuple(item[0] for item in stations[6:]) == ("SWIM", "PRONE")
+    assert tuple(item[0] for item in stations[6:8]) == ("SWIM", "PRONE")
+
+    cargo = []
+    for obj in scene.objects:
+        if not obj.get("carry_item"):
+            continue
+        obj.name = "Carry" + {"ball": "Round", "grape": "Grape", "hook": "Grapple", "powder": "Powder"}[obj["carry_item"]]
+        for channel in ("hide_render", "hide_viewport"):
+            obj.driver_remove(channel)
+            setattr(obj, channel, False)
+        cargo.append(obj)
+    assert len(cargo) == 4
 
     # Retain the right-hand grip constraint and mallet rotation driver. Visibility
     # belongs to gameplay, so keep unit scale on every exported frame.
@@ -363,7 +378,7 @@ def export(source, medicine_source):
             # Keep gameplay responsible for horizontal movement at the waterline.
             assert travel > 0.25, (name, travel)
             assert max((root - swim_roots[0]).xy.length for root in swim_roots) < 0.0003
-        elif name == "Prone":
+        elif name == "Prone" or name.startswith("Carry") and name.endswith("Idle"):
             assert travel < 0.0003, (name, travel)
         elif name != "Idle":
             assert travel > 0.014, (name, travel)
@@ -403,13 +418,13 @@ def export(source, medicine_source):
     assert label.dot(Y) > .95 and (local_bottle.to_quaternion() @ Z).dot(Z) > .999
     print("Medicine hold: hand-anchored bottle, upright front label, original packed palette")
     scene.frame_set(0)
-    destination = Path(__file__).resolve().parents[1] / "Assets/Naval/Resources/Crew/Deckhand_R06.fbx"
+    destination = Path(__file__).resolve().parents[1] / "Assets/Naval/Resources/Crew/Deckhand_R07.fbx"
     destination.parent.mkdir(parents=True, exist_ok=True)
     label_texture = destination.with_name("MedicineBottleLabel.png")
     label_texture.write_bytes(palette.packed_file.data)
     palette.filepath = str(label_texture)
     bpy.ops.object.select_all(action="DESELECT")
-    for obj in (rig, body, tool, *props, bottle, cork):
+    for obj in (rig, body, tool, *props, *cargo, bottle, cork):
         obj.select_set(True)
     # The FBX exporter evaluates the dependency graph on each integer frame,
     # including the rig's driven bones and the independently animated prop.

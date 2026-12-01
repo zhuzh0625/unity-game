@@ -26,11 +26,13 @@ namespace Galleon
             NavalShip previous = fleetGunTargets[gun];
             int best = -1;
             float bestDistance = float.PositiveInfinity;
-            Vector3 origin = ship.Rig.Guns[gun].position;
+            var ammo = ship.GetGunLoad(gun);
+            Vector3 origin = ammo is CannonAmmo.Grape or CannonAmmo.Grapple
+                ? ship.Rig.GunMuzzles[gun].position : ship.Rig.Guns[gun].position;
             for (int i = 0; i < fleet.Count; i++)
             {
                 NavalShip candidate = fleet[i];
-                if (!IsLiveEnemy(candidate)) continue;
+                if (!IsLiveEnemy(candidate) || (gun == hookGun && candidate != hookTarget)) continue;
                 float distance = (Centre(candidate) - origin).sqrMagnitude;
                 float reach = NavalShip.MaxShotRange + candidate.Definition.Length;
                 if (distance > reach * reach) continue;
@@ -38,7 +40,7 @@ namespace Galleon
                 if (best >= 0 && (fleetGunCounts[i] > fleetGunCounts[best] ||
                     (fleetGunCounts[i] == fleetGunCounts[best] &&
                      (fleet[best] == previous || (candidate != previous && distance >= bestDistance))))) continue;
-                if (!TryAimAtShip(gun, candidate, out _)) continue;
+                if (!TryAimAmmunition(gun, candidate, out _)) continue;
                 best = i;
                 bestDistance = distance;
             }
@@ -65,7 +67,7 @@ namespace Galleon
                 {
                     if (!CanAssign(mate) || mate.Job != CrewPlayer.Role.Gun) continue;
                     int gun = mate.JobIndex;
-                    if (gunWork[gun] != work || fleetGunTargets[gun] != fleet[i]) continue;
+                    if (reservedGuns[gun] || gunWork[gun] != work || fleetGunTargets[gun] != fleet[i]) continue;
                     fleetTargetStaffed[i] = reservedGuns[gun] = true;
                     assignments |= 1 << mate.Slot;
                     break;
@@ -135,10 +137,10 @@ namespace Galleon
                 if (distance <= 0f) continue;
                 Ray ray = new(previous, displacement / distance);
                 var hits = shotObstructions;
-                int count = Physics.RaycastNonAlloc(ray, hits, distance, ~0, QueryTriggerInteraction.Ignore);
+                int count = Physics.RaycastNonAlloc(ray, hits, distance, GalleonRig.ProjectileMask, QueryTriggerInteraction.Ignore);
                 if (count == hits.Length)
                 {
-                    hits = Physics.RaycastAll(ray, distance, ~0, QueryTriggerInteraction.Ignore);
+                    hits = Physics.RaycastAll(ray, distance, GalleonRig.ProjectileMask, QueryTriggerInteraction.Ignore);
                     count = hits.Length;
                 }
                 for (int i = 0; i < count; i++)

@@ -199,7 +199,7 @@ namespace Galleon
             contact = default;
             victim = null;
             float closest = float.PositiveInfinity;
-            foreach (var hit in Physics.RaycastAll(ray, distance, Physics.AllLayers, QueryTriggerInteraction.Collide))
+            foreach (var hit in Physics.RaycastAll(ray, distance, GalleonRig.ProjectileMask, QueryTriggerInteraction.Collide))
             {
                 if (hit.distance >= closest) continue;
                 var target = hit.collider.GetComponentInParent<CrewDamageTarget>();

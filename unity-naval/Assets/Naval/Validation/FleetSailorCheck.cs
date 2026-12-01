@@ -31,21 +31,21 @@ namespace Galleon
 
         IEnumerator CheckSailor()
         {
-            var animation = Array.Find(Crew.GetComponentsInChildren<Animation>(true), a => a.name == "Deckhand_R06");
+            var animation = Array.Find(Crew.GetComponentsInChildren<Animation>(true), a => a.name == "Deckhand_R07");
             var model = animation ? animation.transform : null;
-            var source = Resources.Load<GameObject>("Crew/Deckhand_R06");
-            Require(model && source, "Deckhand_R06 source model instantiated on the player");
+            var source = Resources.Load<GameObject>("Crew/Deckhand_R07");
+            Require(model && source, "Deckhand_R07 source model instantiated on the player");
             var body = Array.Find(model.GetComponentsInChildren<SkinnedMeshRenderer>(true),
                 r => r.sharedMesh && r.sharedMesh.name == "Body");
             var hammer = Array.Find(model.GetComponentsInChildren<MeshRenderer>(true), r => r.name == "RepairHammer");
             var sourceBody = source.GetComponentInChildren<SkinnedMeshRenderer>(true);
             Require(body && sourceBody && body.sharedMesh && body.sharedMesh == sourceBody.sharedMesh,
-                "player uses the imported R06 body mesh");
+                "player uses the imported R07 body mesh");
             Require(body.bones.Length == 15 && body.sharedMesh.bindposeCount == body.bones.Length &&
                 Array.Exists(body.bones, bone => bone && bone.name == "Pelvis"),
-                $"R06 has a bound skinned mesh with {body.bones.Length} bones and {body.sharedMesh.vertexCount} vertices");
+                $"R07 has a bound skinned mesh with {body.bones.Length} bones and {body.sharedMesh.vertexCount} vertices");
             Require(hammer && hammer.TryGetComponent<MeshFilter>(out var toolMesh) && toolMesh.sharedMesh,
-                "R06 repair hammer has its imported mesh");
+                "R07 repair hammer has its imported mesh");
             CheckCostumeColor(body, "vest", "#405C5D");
             CheckCostumeColor(body, "scarf", "#934D3B");
 
@@ -68,7 +68,7 @@ namespace Galleon
                 var helmDelta = SailorVertexTravel(body, baked, helmBefore);
                 var handDelta = Vector3.Distance(handBefore, model.InverseTransformPoint(hand.position));
                 Require(Ship.Rudder > .2f && helmDelta > .012f && handDelta > .012f && !SailorDrawable(hammer),
-                    $"helm drives the rudder and moves the R06 hand {handDelta:F3} m, skin {helmDelta:F3} m");
+                    $"helm drives the rudder and moves the R07 hand {handDelta:F3} m, skin {helmDelta:F3} m");
                 Leave();
                 yield return Frames(12);
 
@@ -84,7 +84,7 @@ namespace Galleon
                 }
                 float travelled = Vector3.ProjectOnPlane(Crew.transform.localPosition - stand, Vector3.up).magnitude;
                 Require(travelled > .28f && walkDelta > .025f && SailorOnCamera(body),
-                    $"walking moves the player {travelled:F3} m and deforms the rendered R06 mesh {walkDelta:F3} m");
+                    $"walking moves the player {travelled:F3} m and deforms the rendered R07 mesh {walkDelta:F3} m");
                 yield return Frames(18);
                 stand = Crew.transform.localPosition;
                 idle = SailorVertices(body, baked);
@@ -102,10 +102,10 @@ namespace Galleon
                 Vector3 orbit = Ship.transform.InverseTransformDirection(game.MainCamera.transform.forward);
                 yield return UseKey();
                 CheckGunView(Ship.Rig.Guns[gunIndex], 0f, 0f);
-                Require(!SailorDrawable(body) && !SailorDrawable(hammer), "gun first person hides the R06 body and tool");
+                Require(!SailorDrawable(body) && !SailorDrawable(hammer), "gun first person hides the R07 body and tool");
                 yield return UseKey();
                 CheckOrbit(orbit);
-                Require(SailorOnCamera(body) && !SailorDrawable(hammer), "exiting the gun restores the same R06 body in third person");
+                Require(SailorOnCamera(body) && !SailorDrawable(hammer), "exiting the gun restores the same R07 body in third person");
 
                 var water = Ship.Flooding;
                 yield return KeyTap(UnityEngine.InputSystem.Key.F6);
@@ -118,7 +118,7 @@ namespace Galleon
                 float repairDelta = SailorVertexTravel(body, baked, repairBefore);
                 Require(Crew.HoldProgress > .1f && water.IsLeaking(0) && repairDelta > .018f &&
                     SailorOnCamera(body) && SailorOnCamera(hammer),
-                    $"repair animates the R06 skin {repairDelta:F3} m with its hammer on camera");
+                    $"repair animates the R07 skin {repairDelta:F3} m with its hammer on camera");
                 float gripDistance = Vector3.Distance(hammer.transform.position, hand.position);
                 Vector3 hammerAt = model.InverseTransformPoint(hammer.transform.position);
                 Quaternion hammerFacing = Quaternion.Inverse(model.rotation) * hammer.transform.rotation;
@@ -151,7 +151,7 @@ namespace Galleon
                 yield return Frames(5);
                 float pumpDelta = SailorVertexTravel(body, baked, pumpBefore);
                 Require(Crew.StationName == "舱底泵" && water.WaterHeight < level && pumpDelta > .012f &&
-                    !SailorDrawable(hammer), $"pump lowers the water and animates the R06 skin {pumpDelta:F3} m with no hammer");
+                    !SailorDrawable(hammer), $"pump lowers the water and animates the R07 skin {pumpDelta:F3} m with no hammer");
             }
             finally
             {
@@ -162,7 +162,7 @@ namespace Galleon
         Transform SailorBone(SkinnedMeshRenderer body, string label)
         {
             var bone = Array.Find(body.bones, b => b && b.name == label);
-            Require(bone, "R06 bound bone " + label);
+            Require(bone, "R07 bound bone " + label);
             return bone;
         }
 
@@ -181,14 +181,14 @@ namespace Galleon
             float height = maxY - minY;
             float forward = Vector3.Dot(model.forward, Ship.Rig.Spawn.forward);
             Require(height > 1.68f && height < 1.92f && Mathf.Abs(minY) < .10f && forward > .98f,
-                $"standing R06 is {height:F3} m tall, soles offset {minY:F3} m, facing spawn forward ({forward:F3})");
+                $"standing R07 is {height:F3} m tall, soles offset {minY:F3} m, facing spawn forward ({forward:F3})");
         }
 
         void CheckCostumeColor(SkinnedMeshRenderer body, string slot, string html)
         {
             var material = Array.Find(body.sharedMaterials, m => m && m.name == slot);
             Require(material && material.shader && material.shader.isSupported && material.HasProperty("_BaseColor"),
-                "R06 costume slot binds a supported material " + slot);
+                "R07 costume slot binds a supported material " + slot);
             ColorUtility.TryParseHtmlString(html, out Color expected);
             Color actual = material.GetColor("_BaseColor");
             Vector3 rgb = new Vector3(actual.r, actual.g, actual.b);
@@ -196,7 +196,7 @@ namespace Galleon
             Color linear = expected.linear;
             Vector3 sourceLinear = new Vector3(linear.r, linear.g, linear.b);
             Require(Mathf.Min(Vector3.Distance(rgb, source), Vector3.Distance(rgb, sourceLinear)) < .045f &&
-                actual.a > .95f, $"R06 {slot} uses source color {html}, actual={actual}");
+                actual.a > .95f, $"R07 {slot} uses source color {html}, actual={actual}");
         }
 
         bool SailorDrawable(Renderer renderer) =>

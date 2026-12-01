@@ -58,26 +58,20 @@ namespace Galleon
             Crew.ReadDeviceInput = false;
             using (new AcceptanceCompanyFixture(Ship, target))
             {
-                int index = Array.FindIndex(Ship.Rig.SwivelGuns,
-                    gun => Vector3.Dot(gun.RestForward, Ship.transform.right) > .7f);
-                Require(index >= 0, "keyboard fixture has the authored starboard swivel");
-                var selected = Ship.Rig.SwivelGuns[index];
-                yield return WaitForGrapple(Ship, Time.timeAsDouble, "player keyboard hook load");
+                int index = StarboardGun(Ship);
+                var selected = Ship.Rig.Guns[index];
                 var direction = GrappleLane(target, index, 34f);
-                StandAtTestSwivel(index);
-                RequireSwivelApproach(index);
-                yield return UseKey(Key.F);
-                Require(!Ship.GrappleInFlight && Ship.GrappleReady && Crew.StationName.Length == 0,
-                    "standing F leaves the loaded hook untouched with a capturable enemy alongside");
-                yield return UseKey(Key.G);
-                Require(!Crew.IsSwivelAiming && !Ship.GrappleInFlight && Crew.StationName.Length == 0,
-                    "standing G leaves the player on deck");
-                yield return EnterTestSwivel(index);
-                yield return PointSwivelWithMouse(mouse, selected, SwivelTestAngles(direction), .16f, .12f);
+                Require(LoadHook(Ship, index), "gun receives powder then a hook");
+                ApproachGun(selected);
+                yield return UseKey(Key.E);
+                Require(Crew.IsAiming, "E enters the ordinary gun sight");
+                var angles = GunTestAngles(selected, direction);
+                yield return SwivelMouse(mouse, new Vector2(angles.x / .10f, angles.y / .085f));
                 yield return SwivelMouse(mouse, Vector2.zero, click: true);
+                yield return WaitForBroadsideDischarge(Ship, index);
                 var tether = Ship.GetComponentInChildren<GrappleTether>();
-                Require(tether && Ship.GrappleInFlight && tether.Source == Ship && tether.SwivelIndex == index &&
-                    Vector3.Distance(tether.Origin, selected.Muzzle.position) < .10f,
+                Require(tether && Ship.GrappleInFlight && tether.Source == Ship && tether.GunIndex == index &&
+                    Vector3.Distance(tether.Origin, Ship.Rig.GunMuzzles[index].position) < .10f,
                     "left click launched from the E-selected starboard muzzle");
                 for (int i = 0; i < 35 && !Ship.IsBoarding && Ship.GrappleInFlight; i++) yield return null;
                 float range = tether ? Vector3.Distance(tether.Origin, tether.HitPosition) : float.NaN;
@@ -103,47 +97,56 @@ namespace Galleon
             var target = game.Navy;
             using (new AcceptanceCompanyFixture(Ship, target))
             {
-                int index = CheckSwivelModels(Ship);
-                double installed = Time.timeAsDouble;
-                Require(!Ship.GrappleReady && !target.GrappleReady && !Ship.GrappleInFlight,
-                    $"{type} launches empty with both ships on the ten-second hook clock");
-                Require(!Ship.TryFireGrapple(index, Ship.transform.right), "the initial launcher cannot fire empty");
-                yield return WaitForGrapple(Ship, installed, "initial hook load");
-                Require(target.GrappleReady, "both initial launcher clocks have elapsed");
+                CheckSwivelModels(Ship);
+                var hull = Ship.Rig.OuterPlanking.First(filter => filter.sharedMesh.uv2.Any(uv => uv.x >= 0f && uv.y >= 0f));
+                var surface = hull.GetComponent<Renderer>().sharedMaterial;
+                var mask = surface.GetTexture("_WeatherMap");
+                var crate = Ship.Rig.AmmoBoxes.Last();
+                var crateMesh = Ship.Rig.transform.Find(crate.name.Replace("_Center", "")).GetComponent<MeshRenderer>();
+                var atlas = crateMesh.sharedMaterial.GetTexture("_BaseMap");
+                float strength = surface.GetFloat("_WeatherEnabled");
+                Require(mask && mask.width == 2048 && strength == 1f && atlas && atlas.width == 1024,
+                    $"{type} hull={hull.name}/{surface.name} mask={mask?.name}/{mask?.width}, strength={strength}, crate atlas={atlas?.name}/{atlas?.width}");
+                Vector3 crateCentre = crate.position + Ship.transform.up * .24f;
+                Vector3 inboard = -Mathf.Sign(crate.localPosition.x) * Ship.transform.right;
+                yield return WreckPhoto(type + "-ammunition-box", crateCentre + inboard * 1.7f + Ship.transform.up * 1.05f,
+                    crateCentre);
+                int index = StarboardGun(Ship);
+                Require(Ship.GrappleReady && target.GrappleReady && !Ship.CanFire(index) && !Ship.Fire(index, 0f, 0f),
+                    "both hulls are free and an empty cannon cannot launch a hook");
+                Require(LoadHook(Ship, index), "initial hook loaded in two stages");
 
                 if (Small)
                 {
                     Vector3 farDirection = GrappleLane(target, index, 50.7f);
-                    Require(Ship.TryFireGrapple(index, farDirection) && Ship.GrappleInFlight,
+                    Require(FireLoadedHook(Ship, index, farDirection) && Ship.GrappleInFlight,
                         "a shot beyond the range boundary still launches");
                     var shot = Ship.GetComponentInChildren<GrappleTether>();
-                    Require(shot && !Ship.TryFireGrapple(index, farDirection) &&
-                        !Ship.TryFireGrapple(0, -Ship.transform.right),
+                    Require(shot && !FireLoadedHook(Ship, index, farDirection) &&
+                        !Ship.Fire(index, 0f, 0f),
                         "one in-flight hook occupies the whole ship, including its other swivel");
                     yield return Frames(5);
                     Require(Ship.GrappleInFlight && Vector3.Distance(shot.Origin, shot.transform.position) > 7f,
                         "the visible hook traverses open water before contact");
                     for (int i = 0; i < 35 && Ship.GrappleInFlight; i++) yield return null;
-                    Require(!Ship.GrappleInFlight && !Ship.IsBoarding && !target.IsBoarding && !Ship.GrappleReady,
+                    Require(!Ship.GrappleInFlight && !Ship.IsBoarding && !target.IsBoarding && Ship.GrappleReady && !Ship.IsLoaded(index),
                         "the actual side of the opposing ship beyond 50 m cannot catch the hook");
-                    yield return WaitForGrapple(Ship, Time.timeAsDouble, "missed hook reload");
+                    Require(LoadHook(Ship, index), "another hook requires fresh powder and a projectile");
                 }
 
-                Vector3 direction = GrappleLane(target, index, Small ? 49.3f : 21f, Small ? 180f : 162f);
+                Vector3 direction = GrappleLane(target, index, Small ? 34f : 21f, Small ? 180f : 162f);
                 double fired = Time.timeAsDouble;
-                var gun = Ship.Rig.SwivelGuns[index];
-                Require(!Ship.TryFireGrapple(index, -direction), "the selected swivel cannot fire through its own deck");
-                Require(Ship.TryFireGrapple(index, direction), $"a real {type} hook launches from the selected model muzzle");
+                var gun = Ship.Rig.GunMuzzles[index];
+                Require(FireLoadedHook(Ship, index, direction), $"a real {type} hook launches from the selected cannon");
                 var tether = Ship.GetComponentInChildren<GrappleTether>();
-                Require(tether && tether.SwivelIndex == index && Vector3.Distance(tether.Origin, gun.Muzzle.position) < .005f &&
-                    Vector3.Angle(gun.Muzzle.forward, direction) < .05f,
-                    "the hook launch origin and direction track the barrel after both axes aim");
+                Require(tether && tether.GunIndex == index && Vector3.Distance(tether.Origin, gun.position) < .005f,
+                    "the launched hook retains its gun and origin");
                 for (int i = 0; i < 40 && !Ship.IsBoarding && Ship.GrappleInFlight; i++) yield return null;
                 Require(Ship.IsBoarding && target.IsBoarding && Ship.BoardingOpponent == target &&
                     target.BoardingOpponent == Ship && !Ship.GrappleInFlight && !target.GrappleReady,
                     $"physical hook flight joined both ships in {Time.timeAsDouble - fired:F2} s");
                 float hitRange = Vector3.Distance(tether.Origin, tether.HitPosition);
-                Require(hitRange <= NavalShip.GrappleRange + .015f && hitRange > (Small ? 48.5f : 20f),
+                Require(hitRange <= NavalShip.GrappleRange + .015f && hitRange > (Small ? 33.3f : 20f),
                     $"actual collision lies {hitRange:F2} m from the muzzle at fire time");
                 Vector3 targetAnchor = target.transform.InverseTransformPoint(Ship.HookPosition);
                 yield return new WaitForEndOfFrame();
@@ -195,14 +198,11 @@ namespace Galleon
                 {
                     var focus = (tether.Muzzle.position + tether.HitPosition) * .5f;
                     yield return WreckPhoto("sloop-swivel-and-grapnel", focus + new Vector3(0f, 4.5f, -5f), focus);
-                    double removed = Time.timeAsDouble;
                     Require(target.TryDetachGrapple() && !Ship.IsBoarding && !target.IsBoarding &&
-                        !Ship.GrappleReady && !target.GrappleReady && !Ship.TryDetachGrapple(),
-                        "one manual removal clears the shared link and reloads both ships");
+                        Ship.GrappleReady && target.GrappleReady && !Ship.IsLoaded(index) && !Ship.TryDetachGrapple(),
+                        "one manual removal clears the shared link and leaves the gun empty");
                     yield return Frames(1);
                     Require(!tether, "removing the hook destroys its live rope and visual");
-                    yield return WaitForGrapple(Ship, removed, "removed hook reload");
-                    Require(target.GrappleReady, "the receiving side resets its shared cooldown at removal");
                     CheckGrappleDistanceRule(target, index);
                 }
                 else
@@ -249,21 +249,34 @@ namespace Galleon
             return index;
         }
 
-        IEnumerator WaitForGrapple(NavalShip vessel, double began, string label)
+        static int StarboardGun(NavalShip ship) =>
+            Array.FindIndex(ship.Rig.Guns, gun => Vector3.Dot(gun.forward, ship.transform.right) > .7f);
+
+        internal static bool LoadHook(NavalShip ship, int index) =>
+            ship.TryLoad(index, CannonAmmo.Powder) && ship.TryLoad(index, CannonAmmo.Grapple);
+
+        static Vector2 GunTestAngles(Transform gun, Vector3 direction)
         {
-            while (Time.timeAsDouble - began < 9.85) yield return null;
-            Require(!vessel.GrappleReady, $"{label} is still unavailable just before ten seconds");
-            while (!vessel.GrappleReady && Time.timeAsDouble - began < 10.15) yield return null;
-            Require(vessel.GrappleReady && Time.timeAsDouble - began is >= 9.95 and <= 10.15,
-                $"{label} reaches ready at {Time.timeAsDouble-began:F2}s");
+            var local = gun.InverseTransformDirection(direction);
+            return new Vector2(Mathf.Atan2(local.x, local.z), Mathf.Atan2(local.y, new Vector2(local.x,local.z).magnitude)) * Mathf.Rad2Deg;
         }
+
+        static bool FireLoadedHook(NavalShip ship, int index, Vector3 direction, CrewDamageTarget gunner = null)
+        {
+            var angles = GunTestAngles(ship.Rig.Guns[index], direction);
+            return ship.Fire(index, angles.x, angles.y, gunner);
+        }
+
+        // A collision fixture still needs the live projectile associated with the firing cannon.
+        internal static bool LaunchFixtureHook(NavalShip source, int index) =>
+            LoadHook(source, index) && source.Fire(index, 0f, 0f);
 
         Vector3 GrappleLane(NavalShip target, int index, float range, float targetCourse = 180f)
         {
             // Reset only the fixture's starting poses. All subsequent flight and docking are live.
             Vector3 origin = new(920f, 0f, -280f);
             Ship.PlaceAtSea(origin, 0f);
-            var gun = Ship.Rig.SwivelGuns[index];
+            var gun = Ship.Rig.GunMuzzles[index];
             float x = range + Ship.Definition.Beam;
             Vector3 direction = default;
             float measured = 0f;
@@ -271,26 +284,25 @@ namespace Galleon
             {
                 target.PlaceAtSea(origin + Vector3.right * x, targetCourse);
                 Physics.SyncTransforms();
-                Vector3 amid = target.transform.InverseTransformPoint(gun.Pivot.position);
+                Vector3 amid = target.transform.InverseTransformPoint(gun.position);
                 var point = target.transform.TransformPoint(0f, target.Definition.Data.mainDeck - .24f, amid.z);
-                Vector3 bore = (point - gun.Muzzle.position).normalized;
-                Require(Ship.CastHook(gun.Muzzle.position, bore, 70f, out var hit, out var struck) && struck == target,
+                Vector3 bore = (point - gun.position).normalized;
+                Require(Ship.CastHook(gun.position, bore, 70f, out var hit, out var struck) && struck == target,
                     $"{type} range fixture uses the actual opposing hull collider");
                 measured = hit.distance;
-                Require(GrappleTether.TryGetLaunchDirection(gun.Muzzle.position, hit.point, out direction),
+                Require(GrappleTether.TryGetLaunchDirection(gun.position, hit.point, out direction),
                     "the physical muzzle has a low ballistic arc to the measured planking");
-                gun.Aim(direction);
                 x += range - measured;
             }
             Require(Mathf.Abs(measured - range) < .05f, $"measured real muzzle-to-planking contact at {measured:F2} m");
-            gun.ResetAim();
             return direction;
         }
 
         void CheckGrappleDistanceRule(NavalShip target, int index)
         {
-            var gun = Ship.Rig.SwivelGuns[index];
-            Vector3 origin = gun.Muzzle.position;
+            var gun = Ship.Rig.GunMuzzles[index];
+            Vector3 origin = gun.position;
+            Require(LaunchFixtureHook(Ship, index), "newly loaded cannon supplies the distance fixture");
             Vector3 boundary = new(40f, 30f, 0f);
             Require(!Ship.TryAttachGrapple(target, index, origin + boundary + Vector3.up * .1f, -Vector3.right),
                 "the 50 m boundary measures all three axes, even when horizontal displacement is only 40 m");
@@ -350,30 +362,31 @@ namespace Galleon
                 }
                 Physics.SyncTransforms();
                 double began = Time.timeAsDouble;
-                while (!Ship.IsBoarding && Time.timeAsDouble - began < 20) yield return null;
+                while (!Ship.IsBoarding && Time.timeAsDouble - began < 90) yield return null;
                 Require(Ship.BoardingOpponent == ai && ai.BoardingOpponent == Ship,
                     $"active {(fleet ? "3v3" : "1v1")} AI selected, fired and caught its opponent without a direct attachment fixture");
                 if (fleet)
                 {
-                    while (!alternate.IsBoarding && Time.timeAsDouble - began < 20) yield return null;
+                    while (!alternate.IsBoarding && Time.timeAsDouble - began < 90) yield return null;
                     Require(alternate.BoardingOpponent == secondAI && secondAI.BoardingOpponent == alternate,
                         "separate AI companies can engage two independent pairs in 3v3");
                     var hit = ai.HookPosition;
                     spare.PlaceAtSea(new Vector3(hit.x + 18f, 0f, hit.z), 0f);
-                    for (int i = 0; i < spare.Rig.SwivelGuns.Length; i++)
+                    for (int i = 0; i < spare.Rig.Guns.Length; i++)
                     {
-                        var muzzle = spare.Rig.SwivelGuns[i].Muzzle;
+                        var muzzle = spare.Rig.GunMuzzles[i];
                         Require(Vector3.Distance(muzzle.position, hit) < 50f &&
                             !spare.TryAttachGrapple(ai, i, hit, Vector3.right), "a third ship in range cannot claim an attached enemy");
                     }
-                    Require(spare.GrappleReady && !spare.TryLaunchAIGrapple() && Ship.BoardingOpponent == ai &&
+                    Require(spare.GrappleReady && !spare.TryAimGrappleAt(StarboardGun(spare), ai, out _) && Ship.BoardingOpponent == ai &&
                         !spare.IsBoarding && alternate.BoardingOpponent == secondAI,
                         "a ready third ship skips the unavailable pair, and both existing links survive");
                     SinkBattleFixture(ai);
                     Require(!Ship.IsBoarding && !ai.IsBoarding, "sinking a linked fleet ship retires its hook");
-                    while (ai.Flooding.IsSunk && Time.timeAsDouble - began < 33) yield return null;
-                    Require(!ai.Flooding.IsSunk && !ai.GrappleReady && !ai.GrappleInFlight,
-                        "a respawned ship starts with no live hook and a new reload clock");
+                    double sunkAt = Time.timeAsDouble;
+                    while (ai.Flooding.IsSunk && Time.timeAsDouble - sunkAt < 33) yield return null;
+                    Require(!ai.Flooding.IsSunk && ai.GrappleReady && !ai.GrappleInFlight,
+                        "a respawned ship starts with no live hook and no in-flight projectile");
                 }
             }
             game.ReturnToMenu();

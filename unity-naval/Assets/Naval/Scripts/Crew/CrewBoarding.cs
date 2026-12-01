@@ -169,6 +169,7 @@ namespace Galleon
         void EnterSea()
         {
             vaultDeck = null;
+            ClearAmmunition();
             if (occupied) Leave();
             SetWeapon(CrewWeapon.None);
             motor.enabled = false;

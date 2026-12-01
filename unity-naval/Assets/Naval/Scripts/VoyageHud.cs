@@ -323,7 +323,7 @@ namespace Galleon
             if (visible)
             {
                 var muzzle = ship.Rig.SwivelGuns[crew.AimedSwivelIndex].Muzzle;
-                Vector3 mark = camera.WorldToViewportPoint(muzzle.position + muzzle.forward * NavalShip.GrappleRange);
+                Vector3 mark = camera.WorldToViewportPoint(muzzle.position + muzzle.forward * NavalShip.SwivelRange);
                 visible = mark.z > 0f && mark.x >= 0f && mark.x <= 1f && mark.y >= 0f && mark.y <= 1f;
                 if (visible) PlaceSightElement(swivelCentre, true, camera.rect.min + Vector2.Scale(camera.rect.size, mark));
             }
@@ -355,6 +355,14 @@ namespace Galleon
                     break;
                 case CannonShotResult.FriendlyShip:
                     gunResultText.SetText("命中友船");
+                    gunResultText.color = Danger;
+                    break;
+                case CannonShotResult.EnemyCrew:
+                    gunResultText.SetText("命中敌方船员");
+                    gunResultText.color = HealthGreen;
+                    break;
+                case CannonShotResult.FriendlyCrew:
+                    gunResultText.SetText("命中友方船员");
                     gunResultText.color = Danger;
                     break;
                 case CannonShotResult.Miss:

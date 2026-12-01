@@ -36,7 +36,7 @@ namespace Galleon
         public float holdAft, holdFore, holdCeiling, liningInset, lowerAft, lowerFore, maxHullHeight;
         public float[] widths;
         public ShipMark spawn, helm;
-        public ShipMark[] pumps, guns, inside, outside, repairStands;
+        public ShipMark[] pumps, guns, gunMuzzles, inside, outside, repairStands, ammoBoxes, ammoBoxStands;
         public BoardingLadder[] boardingLadders;
         public SwivelGunMark[] swivelGuns;
         public Vector3 wheelAxis, pumpAxis;
@@ -81,9 +81,10 @@ namespace Galleon
             if (!file) throw new InvalidOperationException("Missing ship measurements: " + measurementsPath);
             Data = JsonUtility.FromJson<ShipMeasurements>(file.text);
             if (Data.widths?.Length != Columns * Rows || Data.guns == null || Data.guns.Length == 0 ||
-                Data.pumps == null || Data.pumps.Length == 0 ||
+                Data.gunMuzzles?.Length != Data.guns.Length || Data.pumps == null || Data.pumps.Length == 0 ||
                 Data.inside == null || Data.inside.Length < 2 || Data.outside?.Length != Data.inside.Length ||
                 Data.repairStands?.Length != Data.inside.Length || Data.boardingLadders == null || Data.boardingLadders.Length < 2 ||
+                Data.ammoBoxes?.Length != (type == ShipType.Sloop ? 4 : 9) || Data.ammoBoxStands?.Length != Data.ammoBoxes.Length ||
                 Data.spawn == null || Data.helm == null ||
                 Data.length <= 0f || Data.beam <= 0f || Data.maxHullHeight <= 0f ||
                 Data.deckCrown < Data.upperDeck || Data.dryHeight >= Data.deckCrown || Data.dryDraft >= SinkingHeight)

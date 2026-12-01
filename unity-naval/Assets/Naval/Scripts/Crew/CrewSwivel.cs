@@ -18,16 +18,13 @@ namespace Galleon
         void OperateSwivel(CrewCommand command)
         {
             var gun = ship.Rig.SwivelGuns[active.index];
-            if (!ship.HasGrappleOnSwivel(active.index))
-            {
-                gunYaw = Mathf.Clamp(gunYaw + command.Look.x * .16f, gun.MinYawDegrees, gun.MaxYawDegrees);
-                gunPitch = Mathf.Clamp(gunPitch + command.Look.y * .12f, gun.MinPitchDegrees, gun.MaxPitchDegrees);
-                gun.AimLocal(gunYaw, gunPitch);
-            }
+            gunYaw = Mathf.Clamp(gunYaw + command.Look.x * .16f, gun.MinYawDegrees, gun.MaxYawDegrees);
+            gunPitch = Mathf.Clamp(gunPitch + command.Look.y * .12f, gun.MinPitchDegrees, gun.MaxPitchDegrees);
+            gun.AimLocal(gunYaw, gunPitch);
             if (command.AttackPressed)
-                ship.TryFireAimedGrapple(active.index, this);
-            string status = ship.GrappleInFlight ? "钩爪飞行中" : ship.GrappleReady
-                ? "左键 发射钩爪" : $"钩爪装填 {Mathf.CeilToInt(ship.GrappleReloadRemaining)} 秒";
+                ship.TryFireSwivel(active.index, this);
+            string status = ship.IsSwivelReady(active.index)
+                ? "左键 发射小型炮弹" : $"自动装填 {Mathf.CeilToInt(ship.SwivelReloadRemaining(active.index))} 秒";
             Prompt = "鼠标 瞄准    " + status + "    E 离开";
         }
     }

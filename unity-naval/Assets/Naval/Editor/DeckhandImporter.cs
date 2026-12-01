@@ -5,14 +5,17 @@ namespace Galleon.Editor
 {
     public sealed class DeckhandImporter : AssetPostprocessor
     {
-        const string ModelPath = "Assets/Naval/Resources/Crew/Deckhand_R06.fbx";
+        const string ModelPath = "Assets/Naval/Resources/Crew/Deckhand_R07.fbx";
+        internal const string CargoMaterialPath = "Assets/Naval/Resources/Fleet/AmmoCrate.mat";
         const string MedicineMaterialPath = "Assets/Naval/Resources/Crew/MedicineBottle.mat";
 
         // Each block in the exported take contains frames 0..24, including the loop seam.
         static readonly string[] Poses =
         {
             "Idle", "Run", "HelmSmall", "HelmMedium", "GunSmall", "GunMediumUpper",
-            "GunMediumLower", "PumpSmall", "PumpMedium", "Repair", "Swim", "Prone"
+            "GunMediumLower", "PumpSmall", "PumpMedium", "Repair", "Swim", "Prone",
+            "CarryRoundIdle", "CarryRoundRun", "CarryGrapeIdle", "CarryGrapeRun",
+            "CarryGrappleIdle", "CarryGrappleRun", "CarryPowderIdle", "CarryPowderRun"
         };
 
         void OnPreprocessModel()
@@ -46,17 +49,20 @@ namespace Galleon.Editor
             model.clipAnimations = clips;
         }
 
-        public override uint GetVersion() => 1;
+        public override uint GetVersion() => 2;
 
         void OnPostprocessModel(GameObject model)
         {
             if (assetPath != ModelPath) return;
             context.DependsOnArtifact(MedicineMaterialPath);
             var material = AssetDatabase.LoadAssetAtPath<Material>(MedicineMaterialPath);
-            if (!material) return;
+            context.DependsOnArtifact(CargoMaterialPath);
+            var cargo = AssetDatabase.LoadAssetAtPath<Material>(CargoMaterialPath);
             foreach (var renderer in model.GetComponentsInChildren<MeshRenderer>(true))
                 if (renderer.name == "MedicineBottle" || renderer.name == "MedicineBottleCork")
                     renderer.sharedMaterial = material;
+                else if (renderer.name.StartsWith("Carry", System.StringComparison.Ordinal))
+                    renderer.sharedMaterial = cargo;
         }
 
         static ModelImporterClipAnimation Clamped(string name, int first, int last) => new ModelImporterClipAnimation

@@ -4,6 +4,8 @@ Shader "Galleon/R13 Surface"
     {
         [HideInInspector] _BaseMap("Base", 2D) = "white" {}
         [HideInInspector] _BaseColor("Color", Color) = (1,1,1,1)
+        [HideInInspector] _WeatherEnabled("Weather enabled", Float) = 0
+        [HideInInspector] _WeatherMap("Weather RGB x 2", 2D) = "gray" {}
         [HideInInspector] _Cull("Cull", Float) = 2
     }
     SubShader
@@ -25,15 +27,18 @@ Shader "Galleon/R13 Surface"
 
             TEXTURE2D(_BaseMap);
             SAMPLER(sampler_BaseMap);
-            struct Attributes { float3 pos : POSITION; float3 normal : NORMAL; half4 color : COLOR; float2 uv : TEXCOORD0; };
-            struct Varyings { float4 pos : SV_POSITION; float3 world : TEXCOORD0; half3 normal : TEXCOORD1; half4 color : COLOR; float2 uv : TEXCOORD2; half fog : TEXCOORD3; };
+            TEXTURE2D(_WeatherMap);
+            SAMPLER(sampler_WeatherMap);
+            float _WeatherEnabled;
+            struct Attributes { float3 pos : POSITION; float3 normal : NORMAL; half4 color : COLOR; float2 uv : TEXCOORD0; float2 weather : TEXCOORD1; };
+            struct Varyings { float4 pos : SV_POSITION; float3 world : TEXCOORD0; half3 normal : TEXCOORD1; half4 color : COLOR; float2 uv : TEXCOORD2; half fog : TEXCOORD3; float2 weather : TEXCOORD4; };
             Varyings Vert(Attributes i)
             {
                 Varyings o;
                 VertexPositionInputs p = GetVertexPositionInputs(i.pos);
                 o.pos = p.positionCS; o.world = p.positionWS;
                 o.normal = TransformObjectToWorldNormal(i.normal);
-                o.color = i.color; o.uv = i.uv;
+                o.weather = i.weather; o.color = i.color; o.uv = i.uv;
                 o.fog = ComputeFogFactor(o.pos.z);
                 return o;
             }
@@ -48,6 +53,8 @@ Shader "Galleon/R13 Surface"
                 #if defined(_SHIP_PAINT_MAP)
                     pigment = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv).rgb;
                 #endif
+                if (_WeatherEnabled > 0.5 && all(i.weather >= 0))
+                    pigment *= 2 * SAMPLE_TEXTURE2D(_WeatherMap, sampler_WeatherMap, i.weather).rgb;
                 half metal = step(.9h,i.color.a);
                 if (i.color.a > .2h && i.color.a < .5h)
                 {

@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -12,7 +13,7 @@ namespace Galleon
     public sealed class VoyageCheck : MonoBehaviour
     {
         private const float Step = 1f / 30f;
-        private static int CannonLoadFrames => Mathf.RoundToInt(5f / Step);
+        private static int CannonLoadFrames => Mathf.CeilToInt(CrewPlayer.CannonLoadSeconds / Step);
         private static int HullRepairFrames => Mathf.RoundToInt(3f / Step);
         private NavalGame game;
         private NavalShip ship;
@@ -171,21 +172,24 @@ namespace Galleon
             Check(index >= 0, "starboard gun resolved from measured brigantine transform","index=" + index);
             if (index < 0) yield break;
             var gun = ship.Rig.Guns[index];
-            ApproachGun(index);
             int hits = ship.HitsLanded;
-            Enter("右舷炮");
+            BeginGunDelivery(index, CannonAmmo.Powder);
             yield return Frames(10);
-            Check(crew.HoldProgress > 0f && !ship.IsLoaded(index), "empty gun begins loading after one E", gun.name);
+            Check(crew.HoldProgress > 0f && !ship.IsLoaded(index), "delivered powder starts timed loading", gun.name);
             Leave();
             yield return Frames(CannonLoadFrames + 1);
-            Check(!ship.IsLoaded(index) && crew.HoldProgress == 0f && ship.HitsLanded == hits,
-                "E cancels incomplete loading, gun remains empty while unattended", gun.name);
+            Check(ship.GetGunLoad(index) == CannonAmmo.None && crew.HoldProgress == 0f &&
+                crew.CarriedAmmo == CannonAmmo.Powder && ship.HitsLanded == hits,
+                "E cancels the insertion and the gunner keeps the powder", gun.name);
             Enter("右舷炮");
-            yield return Frames(12);
+            yield return Frames(CannonLoadFrames);
+            Check(ship.GetGunLoad(index) == CannonAmmo.Powder && crew.CarriedAmmo == CannonAmmo.None,
+                "completed powder insertion leaves a primed cannon", gun.name);
+            BeginGunDelivery(index, CannonAmmo.Round);
             Tick(new CrewCommand { FirePressed = true });
             yield return Frames(CannonLoadFrames);
             Check(ship.IsLoaded(index) && crew.IsAiming && ship.HitsLanded == hits && !FindAnyObjectByType<RoundShot>(),
-                "empty gun reloads with no held input, premature trigger does not queue a shot", gun.name);
+                "round insertion readies the cannon and the premature trigger does not queue a shot", gun.name);
             var navy = game.Navy;
             float z = navy.Definition.Length * .5f;
             float height = Mathf.Lerp(navy.Definition.DryDraft, navy.Definition.Data.mainDeck, .55f);
@@ -198,15 +202,16 @@ namespace Galleon
             Tick(new CrewCommand { Look = new Vector2(yaw/.10f, (pitch - crew.GunPitch)/.085f) });
             Check(crew.IsAiming && Mathf.Abs(crew.GunPitch - pitch) < .1f, "mouse aims the gun at the target hull", "pitch=" + F(crew.GunPitch));
             Tick(new CrewCommand { FirePressed = true });
+            yield return FleetCheck.WaitForBroadsideDischarge(ship, index);
             Check(!ship.IsLoaded(index) && FindAnyObjectByType<RoundShot>() != null, "left click launches a game projectile",gun.name);
-            yield return Frames(CannonLoadFrames - 1);
-            Check(!ship.IsLoaded(index), "cannon remains empty one tick before five game seconds", gun.name);
-            yield return Frames(2);
-            Check(ship.IsLoaded(index) && crew.IsAiming && ship.HitsLanded == hits + 1 && !FindAnyObjectByType<RoundShot>(),
-                "fired gun automatically reloads and stays ready without firing again", gun.name);
+            yield return Frames(Mathf.CeilToInt(5f / Step) + 1);
+            Check(ship.GetGunLoad(index) == CannonAmmo.None && crew.IsAiming &&
+                ship.HitsLanded == hits + 1 && !FindAnyObjectByType<RoundShot>(),
+                "spent gun remains empty after five seconds without supplies", gun.name);
             Check(ship.HitsLanded > hits && game.Navy.Flooding.ActiveLeaks > 0 && game.Navy.Flooding.ActiveDecals >= 2,
                 "round shot strikes other vessel and produces hull damage on both faces",
                 "hits=" + ship.HitsLanded + " opponent leaks=" + game.Navy.Flooding.ActiveLeaks + " decals=" + game.Navy.Flooding.ActiveDecals);
+            yield return DeliverRound(index);
             Leave();
             Enter("右舷炮");
             yield return Frames(6);
@@ -218,14 +223,12 @@ namespace Galleon
         private IEnumerator Repair(int index, bool photograph)
         {
             Transform target = ship.Rig.LeakInside[index];
-            Vector3 intoHold = Vector3.ProjectOnPlane(target.forward,ship.transform.up).normalized;
-            Vector3 localFoot = ship.transform.InverseTransformPoint(target.position + intoHold * .70f);
-            localFoot.y = ship.Definition.Data.lowerDeck + .026f;
+            Vector3 localFoot = ship.Definition.Data.repairStands[index].position + Vector3.up * .026f;
             WarpFoot(localFoot);
             yield return Frames(3);
             // A lower-deck cannon is also within reach here. Looking away hides the
             // patch, while E is still free to operate the nearby gun.
-            OrbitTo(intoHold, 8f);
+            OrbitTo(crew.transform.position - target.position, 8f);
             yield return Frames(5);
             Check(!crew.Prompt.Contains("破口"),"nearby patch behind the camera gives no prompt",crew.Prompt);
             Tick(new CrewCommand { UsePressed = true });
@@ -417,10 +420,11 @@ namespace Galleon
             Check(middleDraft > dryDraft + .3f && middleKeel < dryKeel - .3f && !ship.IsGunSubmerged(lower),
                 "ongoing flooding lowers the rendered hull before the low guns flood",
                 "draft (m)=" + F(middleDraft) + " keel (world y)=" + F(middleKeel));
-            ship.Load(loadedLower);
+            Check(ship.TryLoad(loadedLower, CannonAmmo.Powder) && ship.TryLoad(loadedLower, CannonAmmo.Round),
+                "prime and charge the independent flooded-gun control", "");
             Check(ship.IsLoaded(loadedLower), "second low gun is charged before its mounting floods", "");
-            ApproachGun(lower);
-            Enter("右舷炮");
+            BeginGunDelivery(lower, CannonAmmo.Powder);
+            Tick(default);
             Check(crew.HoldProgress > 0f && !ship.IsLoaded(lower), "sailor is loading at the rising waterline", crew.Prompt);
             for (int frame = 0; frame < 55 && !ship.IsGunSubmerged(lower); frame++)
                 yield return Frames(1);
@@ -430,13 +434,11 @@ namespace Galleon
             Tick(default);
             Tick(new CrewCommand { UsePressed = true });
             Check(!crew.IsAiming, "E cannot occupy the flooded gun", crew.Prompt);
-            ship.Load(lower);
-            Check(!ship.IsLoaded(lower) && !ship.Fire(loadedLower, 0f, 4f) && !FindAnyObjectByType<RoundShot>(),
+            Check(!ship.TryLoad(lower, CannonAmmo.Powder) && !ship.IsLoaded(lower) && !ship.Fire(loadedLower, 0f, 4f) && !FindAnyObjectByType<RoundShot>(),
                 "a submerged empty gun cannot load and a previously charged gun cannot fire", "");
-            ApproachGun(upper);
-            Enter("右舷炮");
-            yield return Frames(CannonLoadFrames + 1);
+            yield return DeliverRound(upper);
             Tick(new CrewCommand { FirePressed = true });
+            yield return FleetCheck.WaitForBroadsideDischarge(ship, upper);
             Check(!ship.IsGunSubmerged(upper) && crew.IsAiming && !ship.IsLoaded(upper) && FindAnyObjectByType<RoundShot>(),
                 "upper gun still fires while the lower battery is flooded", ship.Rig.Guns[upper].name);
             Leave();
@@ -464,7 +466,7 @@ namespace Galleon
             float initialHeight = flooding.WaterHeight;
             float pumpingSeconds = 0f;
             // Both holes remain open while the crew leaves the pump and reloads the low gun.
-            float reloadClearance = .054f * CrewPlayer.CannonLoadSeconds + .12f;
+            float reloadClearance = .054f * (2f * CrewPlayer.CannonLoadSeconds) + .12f;
             while (flooding.WaterHeight > lowHeight - reloadClearance && strokes++ < 900 && crew.StationName == "舱底泵")
             {
                 yield return null;
@@ -481,12 +483,11 @@ namespace Galleon
                 "one E continuously pumps the flooded deck, raises the hull and uncovers a low gun",
                 $"water={flooding.WaterHeight:F3} draft={ship.Draft:F3} keel={KeelHeight():F3} m");
             Leave();
-            ApproachGun(lower);
-            Enter("右舷炮");
-            yield return Frames(CannonLoadFrames + 1);
+            yield return DeliverRound(lower);
             Check(crew.IsAiming && ship.IsLoaded(lower) && !ship.IsGunSubmerged(lower),
                 "recovered low gun stays dry for a full reload", $"water={flooding.WaterHeight:F3}, gun={lowHeight:F3} m");
             Tick(new CrewCommand { FirePressed = true });
+            yield return FleetCheck.WaitForBroadsideDischarge(ship, lower);
             Check(crew.IsAiming && !ship.IsLoaded(lower) && FindAnyObjectByType<RoundShot>(),
                 "recovered low gun accepts a crew, reloads and fires", ship.Rig.Guns[lower].name);
             Leave();
@@ -537,18 +538,69 @@ namespace Galleon
 
         private float KeelHeight() => ship.transform.TransformPoint(new Vector3(0f, 0f, ship.Definition.PivotZ)).y;
 
+        private void BeginGunDelivery(int index, CannonAmmo cargo)
+        {
+            Leave();
+            if (crew.CarriedAmmo != cargo)
+            {
+                Vector3 gun = ship.Rig.Guns[index].position;
+                var stand = ship.Rig.AmmoBoxStands.OrderBy(point => (point.position - gun).sqrMagnitude).First();
+                WarpFoot(ship.transform.InverseTransformPoint(stand.position) + Vector3.up * .026f);
+                Enter("弹药箱");
+                Tick(new CrewCommand { SupplyKey = cargo });
+                Check(crew.CarriedAmmo == cargo && string.IsNullOrEmpty(crew.StationName),
+                    "crew leaves the chest carrying the selected supply", cargo.ToString());
+            }
+            ApproachGun(index);
+            Enter("右舷炮");
+        }
+
+        private IEnumerator DeliverRound(int index)
+        {
+            BeginGunDelivery(index, CannonAmmo.Powder);
+            yield return Frames(CannonLoadFrames);
+            Check(ship.GetGunLoad(index) == CannonAmmo.Powder, "one powder delivery primes the gun", index.ToString());
+            BeginGunDelivery(index, CannonAmmo.Round);
+            yield return Frames(CannonLoadFrames);
+            Check(ship.GetGunLoad(index) == CannonAmmo.Round && crew.IsAiming,
+                "one round delivery readies the occupied gun", index.ToString());
+        }
+
         private void ApproachGun(int index)
         {
-            Transform gun = ship.Rig.Guns[index];
-            Vector3 local = ship.transform.InverseTransformPoint(gun.position - gun.forward * .55f);
-            local.y = (local.y > ship.Definition.Data.mainDeck ? ship.Definition.Data.mainDeck : ship.Definition.Data.lowerDeck) + .026f;
-            WarpFoot(local);
+            if (!CrewStationFit.TryGetPose(ship, CrewPlayer.Role.Gun, index, ship.Rig.Guns[index],
+                    crew.transform.position, out var foot, out _))
+                throw new InvalidOperationException("Missing authored station for gun " + index);
+            WarpFoot(ship.transform.InverseTransformPoint(foot) + Vector3.up * .026f);
         }
 
         private IEnumerator RecordPulse(int index)
         {
             var renderer = Decal(index,"hold");
             if (!renderer) { Check(false,"GPU pulse sampling","missing damage mesh"); yield break; }
+            // Other hands remain visible on the gun deck. Look around their shoulders from the
+            // same repair position and require a full blink cycle from one fixed, usable angle.
+            Vector3 bearing = ship.Rig.LeakInside[index].position - crew.transform.position;
+            foreach (float yaw in new[] { 48f, -48f, 68f, -68f, 25f })
+            {
+                OrbitTo(Quaternion.AngleAxis(yaw, ship.transform.up) * bearing, 18f);
+                yield return Frames(8);
+                if (!crew.Prompt.Contains("破口")) continue;
+                bool visible = false;
+                yield return SampleRepairPulse(index, renderer, value => visible = value);
+                if (!visible) continue;
+                Check(true, "main-camera pixels show localized red pulse while crew faces a real hull patch",
+                    $"repair prompt and full pulse cycle at {yaw} degree orbit");
+                yield break;
+            }
+            Check(false, "main-camera pixels show localized red pulse while crew faces a real hull patch",
+                "no usable angle showed the required red pixel range");
+            OrbitTo(bearing, 28f);
+            yield return Frames(5);
+        }
+
+        private IEnumerator SampleRepairPulse(int index, MeshRenderer renderer, Action<bool> report)
+        {
             int minimum = int.MaxValue, maximum = -1;
             int visibleSamples = 0;
             byte[] best = null;
@@ -584,9 +636,8 @@ namespace Galleon
                 minimum = Mathf.Min(minimum,count);
             }
             if (best != null) File.WriteAllBytes(Path.Combine(output,"02-hold-red-pulse.png"),best);
-            Check(visibleSamples > 20 && maximum >= 6 && maximum - minimum >= 5,
-                "main-camera pixels show localized red pulse while crew faces a real hull patch",
-                "in-frame samples=" + visibleSamples + " red pixels min=" + minimum + " max=" + maximum);
+            Note($"PULSE in-frame samples={visibleSamples} red pixels min={minimum} max={maximum}");
+            report(visibleSamples > 20 && maximum >= 6 && maximum - minimum >= 5);
         }
 
         private RectInt ScreenRegion(Renderer renderer)

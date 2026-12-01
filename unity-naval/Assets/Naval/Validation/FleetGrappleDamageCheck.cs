@@ -37,7 +37,8 @@ namespace Galleon
                     hull.SendMessage("SetWater", hull.DryHeight + .25f);
                 }
                 var anchor = enemy.Rig.LeakOutside[1];
-                Require(Ship.TryAttachGrapple(enemy, 1, anchor.position, anchor.forward),
+                int hookGun = StarboardGun(Ship);
+                Require(LaunchFixtureHook(Ship, hookGun) && Ship.TryAttachGrapple(enemy, hookGun, anchor.position, anchor.forward),
                     "two opposite sloops attach at a reachable hull point");
                 Require(!PlanGrappleCheckGuns(alliedGuns, enemy) && !PlanGrappleCheckGuns(hostileGuns, Ship),
                     "outside helms and broadside guns both drop their former boarding targets");
@@ -108,6 +109,9 @@ namespace Galleon
                 Require(!Crew.IsDead && defender.Health == CrewHealth.Maximum &&
                     Crew.transform.parent == Ship.transform && defender.transform.parent == enemy.transform,
                     "both casualties respawn aboard their own ships at the original sixty-second deadline");
+                Require(OnSloopWeatherDeck(Ship, Crew.transform.localPosition) &&
+                    OnSloopWeatherDeck(enemy, defender.transform.localPosition),
+                    "the player and the enemy AI both respawn on their own sloop's open deck after boarding");
                 CheckGrappleScoreSkulls(0);
                 yield return HoldKeys(2);
 
@@ -153,7 +157,7 @@ namespace Galleon
                     otherEnemy.PlaceAtSea(centre + Vector3.forward * 170f + Vector3.right * 24f, 180f);
                     Physics.SyncTransforms();
                     var distantHook = otherEnemy.Rig.LeakOutside[0];
-                    Require(ally.TryAttachGrapple(otherEnemy, 1, distantHook.position, distantHook.forward),
+                    Require(LaunchFixtureHook(ally, 1) && ally.TryAttachGrapple(otherEnemy, 1, distantHook.position, distantHook.forward),
                         $"{cause}: a separate pair remains engaged elsewhere in the six-ship battle");
                     var roster = game.Scoreboard.Where(row => row.Ship == home).ToArray();
                     Require(home.Definition.Type == ShipType.Brigantine && roster.Length == 12 &&
@@ -162,8 +166,10 @@ namespace Galleon
                     int friendly = game.FriendlyTickets, hostile = game.EnemyTickets;
                     if (boardingLoss)
                     {
-                        yield return BattleWait(NavalShip.GrappleReloadSeconds + Step);
-                        Require(enemy.TryLaunchAIGrapple(), "the navy brigantine launches its loaded swivel at the player ship");
+                        int gun = System.Array.FindIndex(enemy.Rig.Guns, g => enemy.TryAimGrappleAt(System.Array.IndexOf(enemy.Rig.Guns, g), home, out _));
+                        Require(gun >= 0 && enemy.TryAimGrappleAt(gun, home, out var angles) &&
+                            LoadHook(enemy, gun) && enemy.Fire(gun, angles.x, angles.y),
+                            "the navy brigantine fires a loaded regular cannon at the player ship");
                         double contactDeadline = Time.timeAsDouble + 2d;
                         while (enemy.GrappleInFlight && Time.timeAsDouble < contactDeadline) yield return null;
                         Require(home.BoardingOpponent == enemy,

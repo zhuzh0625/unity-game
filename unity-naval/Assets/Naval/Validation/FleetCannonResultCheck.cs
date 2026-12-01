@@ -30,7 +30,7 @@ namespace Galleon
             var gun = Ship.Rig.Guns[gunIndex];
             yield return UseKey();
             Require(Crew.IsAiming && Crew.StationName == "右舷炮", "keyboard E occupied the player's starboard cannon");
-            yield return Frames(CannonLoadFrames);
+            yield return PreparePlayerGun(gunIndex, CannonAmmo.Round);
             yield return new WaitForEndOfFrame();
             Require(Ship.IsLoaded(gunIndex), "player prepared the first round at the occupied cannon");
             RequireCannonResult(null, null);
@@ -46,6 +46,7 @@ namespace Galleon
 
             AimAtResultHull(gun, enemy, 52f);
             yield return UseKey(Key.Space);
+            yield return WaitForBroadsideDischarge(Ship, gunIndex);
             var shot = FindAnyObjectByType<RoundShot>();
             Require(shot && !Ship.IsLoaded(gunIndex), "Space launched the occupied player's projectile");
             RequireCannonResult(null, null);
@@ -53,7 +54,7 @@ namespace Galleon
             Require(enemy.Flooding.ActiveLeaks == 1 && Ship.HitsLanded == 1, "player round struck the real enemy hull and opened a breach");
             RequireCannonResult(CannonShotResult.EnemyShip, "命中敌船");
             yield return Photograph("cannon-result-enemy-ship");
-            yield return Frames(CannonLoadFrames);
+            yield return PreparePlayerGun(gunIndex, CannonAmmo.Round);
             yield return new WaitForEndOfFrame();
             Require(Ship.IsLoaded(gunIndex), "player finished reloading the same cannon");
             RequireCannonResult(null, null);
@@ -61,6 +62,7 @@ namespace Galleon
 
             AimAtResultHull(gun, friend, 52f);
             yield return UseKey(Key.Space);
+            yield return WaitForBroadsideDischarge(Ship, gunIndex);
             RequireCannonResult(null, null);
             yield return WaitForCannonResult(FindAnyObjectByType<RoundShot>());
             Require(friend.Flooding.ActiveLeaks == 0 && Ship.HitsLanded == 1,
@@ -79,10 +81,11 @@ namespace Galleon
             yield return UseKey();
             Require(Crew.IsAiming && Crew.StationName == "右舷炮", "player occupied a different cannon");
             RequireCannonResult(null, null);
-            yield return Frames(CannonLoadFrames);
+            yield return PreparePlayerGun(gunIndex, CannonAmmo.Round);
             Require(Ship.IsLoaded(gunIndex), "player finished loading the second cannon");
             Tick(new CrewCommand { Look = Vector2.up * 1000f });
             Tick(new CrewCommand { FirePressed = true });
+            yield return WaitForBroadsideDischarge(Ship, gunIndex);
             shot = FindAnyObjectByType<RoundShot>();
             Require(shot && !Ship.IsLoaded(gunIndex), "normal Fire command launched the second cannon");
             yield return new WaitForEndOfFrame();
@@ -120,7 +123,7 @@ namespace Galleon
 
         IEnumerator CheckCannonCrewResult(Transform gun, int gunIndex, NavalShip enemy)
         {
-            yield return Frames(CannonLoadFrames);
+            yield return PreparePlayerGun(gunIndex, CannonAmmo.Round);
             Require(Ship.IsLoaded(gunIndex), "player reloaded before the isolated crew-contact shot");
             RequireCannonResult(null, null);
             var sailor = CombatDummy.Create(enemy.transform, "Cannon test deck sailor", Vector3.zero);
@@ -131,6 +134,7 @@ namespace Galleon
             sailor.transform.position += contact - body.transform.TransformPoint(body.center);
             int breaches = enemy.Flooding.ActiveLeaks;
             yield return UseKey(Key.Space);
+            yield return WaitForBroadsideDischarge(Ship, gunIndex);
             yield return WaitForCannonResult(FindAnyObjectByType<RoundShot>());
             Require(sailor.Health == 0 && enemy.Flooding.ActiveLeaks == breaches && Ship.HitsLanded == 1,
                 "player hit an enemy crew member without opening a hull breach");
@@ -140,9 +144,10 @@ namespace Galleon
 
         IEnumerator CheckLateCannonResult(int gunIndex)
         {
-            yield return Frames(CannonLoadFrames);
+            yield return PreparePlayerGun(gunIndex, CannonAmmo.Round);
             var before = SnapshotCannonPoints();
             Tick(new CrewCommand { Look = Vector2.up * 1000f, FirePressed = true });
+            yield return WaitForBroadsideDischarge(Ship, gunIndex);
             var airborne = FindAnyObjectByType<RoundShot>();
             Require(airborne && !Ship.IsLoaded(gunIndex), "player launched a round before leaving the occupied cannon");
             yield return UseKey();
@@ -160,6 +165,9 @@ namespace Galleon
             Require(shot, "observe the live cannon round before impact or retirement");
             for (int i = 0; shot && i < 100; i++) yield return null;
             Require(!shot, "live cannon round resolved");
+            // Device input is disabled in this fixture. Supply the idle crew update
+            // that normally refreshes the prompt after an asynchronous discharge.
+            Tick();
             yield return new WaitForEndOfFrame();
         }
 
@@ -178,8 +186,9 @@ namespace Galleon
             var low = RectTransformUtility.WorldToScreenPoint(null, result.TransformPoint(new Vector2(0f, result.rect.yMin)));
             var high = RectTransformUtility.WorldToScreenPoint(null, prompt.TransformPoint(new Vector2(0f, prompt.rect.yMax)));
             Require(label.text == text && VisibleCannonGlyphs(label, text) && prompt.gameObject.activeInHierarchy &&
-                reload.text == "正在装填   E 离开" && VisibleCannonGlyphs(reload, "正在装填") && low.y > high.y,
-                $"{text} is rendered in its own row above 正在装填");
+                reload.text == "空炮 · 到弹药箱取火药    E 离开" && VisibleCannonGlyphs(reload, "空炮") && low.y > high.y,
+                $"{text} is rendered in its own row above the empty-gun supply prompt " +
+                $"(result='{label.text}', prompt='{reload.text}', separation={low.y - high.y:F1}px)");
         }
 
         static bool VisibleCannonGlyphs(TMP_Text label, string text)

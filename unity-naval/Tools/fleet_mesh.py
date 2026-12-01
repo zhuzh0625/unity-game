@@ -10,12 +10,56 @@ import numpy as np
 
 
 AXIS = np.array(((0, -1, 0), (0, 0, 1), (1, 0, 0)))
-VERTEX = np.dtype([("p", "<f4", 3), ("n", "<i2", 3), ("c", "u1", 4), ("uv", "<i2", 2)])
+VERTEX = np.dtype([("p", "<f4", 3), ("n", "<i2", 3), ("c", "u1", 4), ("uv", "<i2", 2), ("weather", "<f4", 2)])
 
 
 def source_identity(source):
     with source.open("rb") as stream:
         return {"sourceModel": source.name, "sourceSha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+
+
+def cannon_muzzle(obj, side):
+    # Both source models paint the barrel opening with a recessed bronze disk.
+    # Measure its outermost ring in world coordinates, including the brig's scale.
+    material, = [i for i, mat in enumerate(obj.data.materials) if mat.name.endswith("凹面")]
+    indices = {v for face in obj.data.polygons if face.material_index == material for v in face.vertices}
+    points = np.array([obj.matrix_world @ obj.data.vertices[i].co for i in indices])
+    reach = points[:, 1] * side
+    ring = points[reach > max(reach) - .0001]
+    assert len(ring) >= 8 and np.ptp(ring[:, 0]) > .08 and np.ptp(ring[:, 2]) > .08, obj.name
+    return (ring.min(0) + ring.max(0)) / 2
+
+
+def export_ammo_boxes(scene, ship, position, out, expected):
+    from mathutils import Vector
+    cases = sorted((obj for obj in scene.objects if obj.get("role") == "ammo_crate"),
+                   key=lambda obj: obj["ammo_id"])
+    assert len(cases) == expected
+    boxes, stands = [], []
+    def mark(name, point, facing):
+        def vector(v):
+            return dict(zip("xyz", (round(float(value), 5) for value in v)))
+        return dict(name=name, position=vector(position(point)), forward=vector(facing))
+    for case in cases:
+        name = "AmmoBox_" + case["ammo_id"]
+        assert {obj["ammo_kind"] for obj in case.children} == {"powder", "ball", "grape", "hook"}
+        for obj in [case, *case.children]:
+            ship.add_object(obj, name, uv_layer=obj.data.uv_layers.active.name)
+        side = case["舷侧"]
+        # Approach along the short edge facing the centre aisle. The shared bow
+        # box sits on the centreline; approach its aft end.
+        offset = Vector((0, -side * .83, 0)) if side else Vector((-1.12, 0, 0))
+        base = case.matrix_world.translation
+        stand = case.matrix_world @ offset
+        facing = Vector((stand.y - base.y, 0, base.x - stand.x)).normalized()
+        boxes.append(mark(name + "_Center", base, facing))
+        stands.append(mark(name + "_Stand", stand, facing))
+    palette = bpy.data.images["AmmoCrate_Color"]
+    destination = out.parent / "AmmoCrateColor.png"
+    content = bytes(palette.packed_file.data)
+    if not destination.exists() or destination.read_bytes() != content:
+        destination.write_bytes(content)
+    return boxes, stands
 
 
 def ladder_name(obj):
@@ -121,8 +165,9 @@ class ShipMesh:
         self.offset = np.asarray(offset)
         self.groups = defaultdict(list)
         self.pivots = {}
+        self.weather_count = 0
 
-    def _append(self, group, points, normals, colors, uv, triangles, pivot):
+    def _append(self, group, points, normals, colors, uv, triangles, pivot, weather=None):
         pivot = tuple(pivot)
         if self.pivots.setdefault(group, pivot) != pivot:
             raise ValueError(f"Inconsistent pivot on {group}")
@@ -131,6 +176,7 @@ class ShipMesh:
         vertices["n"] = np.rint(normals * 32767).astype("<i2")
         vertices["c"] = colors
         vertices["uv"] = np.clip(np.rint(uv * 500), -32767, 32767)
+        vertices["weather"] = (-1., -1.) if weather is None else weather
         packed, inverse = np.unique(vertices, return_inverse=True)
         self.groups[group].append((packed, inverse[triangles].astype("<u4")))
 
@@ -160,7 +206,21 @@ class ShipMesh:
                 axis = 2 if group.startswith(("HULL_", "INNER_", "D0_", "D1_", "D2_", "D3_", "D4", "D5_")) else int(np.argmax(np.ptp(coords, axis=0)))
                 cross = [i for i in range(3) if i != axis]
                 uv = np.column_stack((points[:, axis], points[:, cross[0]] + .87 * points[:, cross[1]]))
-            self._append(group, points, normals, colors, uv, triangles, pivot)
+            weather = None
+            if mesh.uv_layers.get("WeatherUV"):
+                weather = _read(mesh.uv_layers["WeatherUV"].uv, "vector", 2, "f4").copy()
+                if not np.isfinite(weather).all():
+                    raise ValueError("Invalid weather coordinates: " + obj.name)
+                def uses_weather(mat):
+                    return mat and mat.node_tree and any(
+                        node.type == "TEX_IMAGE" and node.image and node.image.name == "FleetWeather"
+                        for node in mat.node_tree.nodes)
+                enabled = [bool(uses_weather(mat)) for mat in mesh.materials]
+                mapped = np.zeros(len(points), dtype=bool)
+                mapped[triangles.ravel()] = np.repeat(np.asarray(enabled)[indices], 3)
+                weather[~mapped] = (-1., -1.)
+                self.weather_count += np.count_nonzero(mapped)
+            self._append(group, points, normals, colors, uv, triangles, pivot, weather)
         finally:
             evaluated.to_mesh_clear()
 
@@ -177,8 +237,12 @@ class ShipMesh:
     def write(self, path):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
+        weather = bpy.data.images["FleetWeather"]
+        assert self.weather_count > 100 and weather.packed_file and weather.colorspace_settings.name == "Non-Color"
+        path.with_name("FleetWeather.png").write_bytes(weather.packed_file.data)
+        print("Weather-mapped corners:", self.weather_count)
         with path.open("wb") as source, gzip.GzipFile(fileobj=source, mode="wb", compresslevel=5, mtime=0) as stream:
-            stream.write(struct.pack("<4sII", b"R13M", 1, len(self.groups)))
+            stream.write(struct.pack("<4sII", b"R13M", 2, len(self.groups)))
             for name, parts in sorted(self.groups.items()):
                 key = name.encode("utf8")
                 stream.write(struct.pack("<I", len(key)) + key)

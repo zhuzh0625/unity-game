@@ -69,12 +69,17 @@ namespace Galleon
                 vessel.transform.SetPositionAndRotation(new Vector3(0f, -vessel.Draft, 0f), Quaternion.identity);
                 source.transform.SetPositionAndRotation(new Vector3(side * spacing, -source.Draft, 1.4f), Quaternion.identity);
                 Physics.SyncTransforms();
-                foreach (var swivel in source.Rig.SwivelGuns)
-                    Require(Mathf.Abs(vessel.transform.InverseTransformPoint(swivel.Muzzle.position).x) -
+                foreach (var muzzle in source.Rig.GunMuzzles)
+                    Require(Mathf.Abs(vessel.transform.InverseTransformPoint(muzzle.position).x) -
                         vessel.Definition.Beam * .5f > NavalShip.GrappleRange,
-                        $"navy {broadside}: the swivel muzzle is outside hook range of the nearest beam edge");
+                        $"navy {broadside}: the cannon muzzle is outside hook range of the nearest beam edge");
+                // This 72 m round-shot damage sample now falls inside the 200 m swivel arc.
+                // Keep the swivels reloading for this isolated engagement so only round shot can hurt the helmsman.
+                var readyAt = (double[])typeof(NavalShip).GetField("swivelReadyAt",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(source);
+                Array.Fill(readyAt, double.PositiveInfinity);
                 Note($"FIXTURE navy attacks the brigantine's {broadside} side. Dry level hulls, same heading, " +
-                    $"{spacing}m across and 1.4m forward. Player company is idle and ingress paused. Both crews retain their hitboxes.");
+                    $"{spacing}m across and 1.4m forward. Swivels held in reload. Player company is idle and ingress paused. Both crews retain their hitboxes.");
                 CheckNewVoyageGuns();
                 yield return HoldKeys(1, Key.E);
                 yield return HoldKeys(16);
@@ -115,6 +120,8 @@ namespace Galleon
             Require(CrewStationFit.TryGetPose(vessel, CrewPlayer.Role.Gun, gunIndex, gun,
                 gunner.transform.position, out var foot, out _), $"{example}: {gun.name} has a usable crew pose");
             gunner.transform.position = foot;
+            Require(vessel.TryLoad(gunIndex, CannonAmmo.Powder) && vessel.TryLoad(gunIndex, CannonAmmo.Round),
+                $"{example}: a prepared gun keeps the gunner at the measured damage sample");
             Require(gunner.Assign(CrewPlayer.Role.Gun, gunIndex), $"{example}: gunner accepted assignment to {gun.name}");
             gunner.SendMessage("Update");
             Require(gunner.AtPost && gunner.JobIndex == gunIndex && gunner.Health == 100 && Crew.Health == 100,

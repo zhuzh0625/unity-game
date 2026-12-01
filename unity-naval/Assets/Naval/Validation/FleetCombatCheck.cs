@@ -750,6 +750,7 @@ namespace Galleon
             Require(Crew.IsAiming && Ship.IsLoaded(gun) && !Crew.IsPistolAiming && Crew.PistolCooldownRemaining == 0f,
                 "right mouse at the gun station neither raised nor fired the handheld weapon");
             yield return HoldKeys(1, Key.Space);
+            yield return WaitForBroadsideDischarge(Ship, gun);
             Require(Crew.IsAiming && !Crew.IsJumping && !Crew.IsAttacking && !Ship.IsLoaded(gun) &&
                 FindAnyObjectByType<RoundShot>() && Crew.PistolCooldownRemaining == 0f,
                 "Space at the broadside gun fired a cannonball, with neither a jump nor a pistol shot");

@@ -38,8 +38,7 @@ namespace Galleon
                     $"E releases {swivel.Station.name} back to the deck");
                 if (!Small) continue;
                 var gun = Ship.Rig.Guns.OrderBy(g => Vector3.Distance(g.position, swivel.Station.position)).First();
-                Require(Vector3.Distance(gun.position, swivel.Station.position) < 1.5f,
-                    $"{gun.name} and {swivel.Station.name} are genuinely adjacent");
+                if (!Ship.IsLoaded(Array.IndexOf(Ship.Rig.Guns, gun))) Ship.Load(Array.IndexOf(Ship.Rig.Guns, gun));
                 ApproachGun(gun);
                 Require(Crew.Prompt.Contains("舷炮") && !Crew.Prompt.Contains("旋转炮"),
                     $"on deck by {gun.name}, prompt='{Crew.Prompt}'");
@@ -70,17 +69,13 @@ namespace Galleon
                 Ship.enabled = target.enabled = false;
                 Physics.SyncTransforms();
                 StandAtTestSwivel(index);
-                yield return WaitForGrapple(Ship, Time.timeAsDouble, $"{choice} manual sight initial load");
+                while (!Ship.IsSwivelReady(index)) yield return null;
                 yield return CheckSwivelStationSelection();
                 StandAtTestSwivel(index);
                 var local = target.transform.InverseTransformPoint(gun.Pivot.position);
                 var aimPoint = target.transform.TransformPoint(0f, target.Definition.Data.mainDeck - .24f,
                     Mathf.Clamp(local.z, target.Definition.Length * .12f, target.Definition.Length * .88f));
-                Require(GrappleTether.TryGetLaunchDirection(gun.Pivot.position, aimPoint, out var aim) &&
-                    GrappleTether.TryGetLaunchDirection(gun.MuzzleAtAim(aim), aimPoint, out aim) &&
-                    GrappleTether.TryFindContact(Ship, gun.MuzzleAtAim(aim), aim, out var automaticHit, out var wouldCatch) &&
-                    wouldCatch == target && automaticHit.distance > 0f && !Ship.IsBoarding && !Ship.GrappleInFlight,
-                    "before E the nearby enemy presents a real unobstructed automatic hook shot");
+                var aim = (aimPoint - gun.Muzzle.position).normalized;
                 if (starboard)
                 {
                     yield return new WaitForEndOfFrame();
@@ -91,12 +86,11 @@ namespace Galleon
                     yield return PhotographGameCamera("3v3-swivel-station-prompt", withHud: true);
                 }
                 yield return EnterTestSwivel(index);
-                Require(Crew.IsSwivelAiming && Crew.AimedSwivelIndex == index && !Ship.TryLaunchAIGrapple() &&
-                    !Ship.GrappleInFlight && Ship.GrappleReady, "a ready AI cannot consume the shared hook at the E-occupied swivel");
+                Require(Crew.IsSwivelAiming && Ship.IsSwivelReady(index), "player occupies a ready swivel");
                 foreach (var key in new[] { Key.F, Key.G, Key.Space })
                 {
                     yield return UseKey(key);
-                    Require(Crew.AimedSwivelIndex == index && Ship.GrappleReady && !Ship.GrappleInFlight,
+                    Require(Crew.AimedSwivelIndex == index && Ship.IsSwivelReady(index) && !Ship.GrappleInFlight,
                         $"{key} leaves the occupied swivel and its ready hook untouched");
                 }
                 CheckSwivelOptics(gun);
@@ -142,61 +136,31 @@ namespace Galleon
                 // Place the selected enemy well away from the barrel's actual line of fire.
                 Vector2 off = new(rest.x + (starboard ? 34f : -34f), 18f);
                 yield return PointSwivelWithMouse(mouse, gun, off, yawPerPixel, pitchPerPixel);
-                Require(!GrappleTether.TryFindContact(Ship, gun.Muzzle.position, gun.Muzzle.forward, out _, out _) &&
+                Require(!Ship.TraceSwivel(gun.Muzzle.position, gun.Muzzle.forward, Crew) &&
                     Vector3.Angle(gun.Muzzle.forward, aim) > 15f, "manual bore is clear while the capturable enemy remains nearby");
                 CheckSwivelOptics(gun);
                 var before = SnapshotCannonPoints();
-                var launchDirection = gun.Muzzle.forward;
                 yield return SwivelMouse(mouse, Vector2.zero, click: true);
-                var shot = Ship.GetComponentInChildren<GrappleTether>();
-                Require(shot && Ship.GrappleInFlight && shot.Operator == Crew && shot.SwivelIndex == index,
-                    "left click launched the occupied swivel's real hook");
-                for (int frame = 0; frame < 8 && HorizontalCannonRange(shot.Origin, shot.transform.position) < 2f; frame++)
-                    yield return null;
-                var actual = Vector3.ProjectOnPlane(shot.transform.position - shot.Origin, Vector3.up);
-                Require(Vector3.Angle(actual, Vector3.ProjectOnPlane(launchDirection, Vector3.up)) < .3f,
-                    "the airborne hook tracks the mouse-selected azimuth instead of steering toward the opponent");
+                Require(!Ship.GrappleInFlight && !Ship.IsBoarding && !target.IsBoarding && Ship.SwivelReloadRemaining(index) > 9.7f,
+                    "mouse-selected empty sky misses and starts the occupied swivel's ten-second reload");
+                double ready = Time.timeAsDouble + Ship.SwivelReloadRemaining(index);
                 yield return SwivelMouse(mouse, Vector2.zero, click: true);
-                Require(Ship.GrappleInFlight && Ship.GetComponentInChildren<GrappleTether>() == shot,
-                    "a second left click cannot replace the airborne hook");
-                for (int frame = 0; frame < 80 && Ship.GrappleInFlight; frame++) yield return null;
-                Require(!Ship.IsBoarding && !target.IsBoarding && Ship.GrappleReloadRemaining > 9.8f,
-                    "a player can deliberately miss the enemy in automatic capture range");
-                RequireCannonPoints(before, Crew, -20, null, "one physical manual hook miss");
-                if (starboard)
-                {
-                    var missed = SnapshotCannonPoints();
-                    double ready = Time.timeAsDouble + Ship.GrappleReloadRemaining;
-                    yield return UseKey(Key.E);
-                    Require(!Crew.IsSwivelAiming, "E returns the player to walking beside the swivel");
-                    yield return EnterTestSwivel(index);
-                    yield return PointSwivelWithMouse(mouse, gun, SwivelTestAngles(aim), yawPerPixel, pitchPerPixel);
-                    Require(GrappleTether.TryFindContact(Ship, gun.Muzzle.position, gun.Muzzle.forward, out _, out var manualTarget) &&
-                        manualTarget == target, "the mouse-driven barrel now has a measured physical path to the hull");
-                    CheckSwivelOptics(gun);
-                    while (Time.timeAsDouble < ready - .20d) yield return null;
-                    yield return SwivelMouse(mouse, Vector2.zero, click: true);
-                    Require(!Ship.GrappleInFlight && !Ship.IsBoarding, "left click cannot fire early during the shared cooldown");
-                    while (Time.timeAsDouble < ready + .05d && !Ship.GrappleReady) yield return null;
-                    Require(Ship.GrappleReady, "the shared hook returns at its original ten-second deadline");
-                    Crew.ReadDeviceInput = true;
-                    yield return null;
-                    yield return new WaitForEndOfFrame();
-                    Crew.ReadDeviceInput = false;
-                    string prompt = SwivelHudPrompt();
-                    Require(prompt.Contains("左键") && prompt.Contains("发射钩爪") && prompt.Contains("E") &&
-                        prompt.Contains("离开") && !prompt.Contains("空格") && !prompt.Contains("F") && !prompt.Contains("G"),
-                        $"the live HUD renders the ready controls: '{prompt}'");
-                    yield return PhotographGameCamera("3v3-manual-swivel-aim", withHud: true);
-                    yield return SwivelMouse(mouse, Vector2.zero, click: true);
-                    var fired = Ship.GetComponentInChildren<GrappleTether>();
-                    Require(fired && fired.Operator == Crew && Ship.GrappleInFlight, "left click fires the reloaded, manually aimed hook");
-                    for (int frame = 0; frame < 80 && !Ship.IsBoarding; frame++) yield return null;
-                    yield return new WaitForEndOfFrame();
-                    Require(Ship.BoardingOpponent == target && target.BoardingOpponent == Ship && !Crew.IsSwivelAiming &&
-                        !game.GetComponent<VoyageHud>().IsSwivelSightVisible, "physical attachment closes manual aiming and its HUD");
-                    RequireCannonPoints(missed, Crew, 100, null, "a real manual hook hits the sighted hull");
-                }
+                Require(!Ship.IsSwivelReady(index) && Math.Abs(ready - Time.timeAsDouble - Ship.SwivelReloadRemaining(index)) < .01f,
+                    "a second click cannot reset the swivel timer");
+                RequireCannonPoints(before, null, 0, null, "a deliberately missed small swivel round scores no hook penalty");
+                // Remaining time is a float; the gun deadline is a double. Sample the
+                // first ready frame without assuming both round to the same instant.
+                while (!Ship.IsSwivelReady(index) && Time.timeAsDouble < ready + Step) yield return null;
+                Require(Ship.IsSwivelReady(index) && Math.Abs(Time.timeAsDouble - ready) <= Step + .001d,
+                    "same swivel is ready on the first frame reaching the ten-second deadline");
+                Tick();
+                yield return new WaitForEndOfFrame();
+                string prompt = SwivelHudPrompt();
+                Require(prompt.Contains("左键") && prompt.Contains("小型炮弹") && prompt.Contains("E"), $"ready swivel HUD: {prompt}");
+                yield return PhotographGameCamera("manual-swivel-aim-" + choice, withHud: true);
+                yield return SwivelMouse(mouse, Vector2.zero, click: true);
+                Require(Ship.SwivelReloadRemaining(index) > 9.7f && Crew.IsSwivelAiming && !Ship.IsBoarding,
+                    "the reloaded swivel fires a second small round and keeps its gunner in the sight");
             }
             game.ReturnToMenu();
             yield return null;

@@ -7,7 +7,12 @@ namespace Galleon
     /// <summary>Ships use metres, starboard +X, up +Y and bow +Z, with Y=0 at the keel reference.</summary>
     public sealed class GalleonRig : MonoBehaviour
     {
+        public const int CrewObstacleLayer = 8;
+        internal const int ProjectileMask = ~(1 << CrewObstacleLayer);
         public Transform Spawn, Helm;
+        public Transform[] GunMuzzles { get; private set; }
+        public Transform[] AmmoBoxes { get; private set; }
+        public Transform[] AmmoBoxStands { get; private set; }
         public Transform[] Pumps, Guns, LeakInside, LeakOutside;
         public MeshFilter[] OuterPlanking, InnerPlanking;
         public ShipDefinition Definition { get; private set; }
@@ -56,6 +61,9 @@ namespace Galleon
             Helm = Marker(measures.helm);
             Pumps = Markers(measures.pumps, "Pumps");
             Guns = Markers(measures.guns,"Guns");
+            GunMuzzles = Markers(measures.gunMuzzles, "GunMuzzles");
+            AmmoBoxes = Markers(measures.ammoBoxes, "AmmoBoxes");
+            AmmoBoxStands = Markers(measures.ammoBoxStands, "AmmoBoxStands");
             BindSwivels(measures.swivelGuns);
             LeakInside = Markers(measures.inside,"Inside");
             LeakOutside = Markers(measures.outside,"Outside");

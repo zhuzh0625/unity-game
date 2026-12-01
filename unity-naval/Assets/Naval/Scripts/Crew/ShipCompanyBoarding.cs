@@ -12,7 +12,6 @@ namespace Galleon
         Vector3 boardingFoot;
         internal CrewDeckPaths DeckPaths => paths;
         internal Transform HookWork => hookWork;
-        internal int PlayerSwivelIndex => playerAtPost ? playerAtPost.AimedSwivelIndex : -1;
         internal int LivingCrewCount
         {
             get
@@ -22,36 +21,6 @@ namespace Galleon
                     if (mate && mate.Health > 0) count++;
                 return count;
             }
-        }
-
-        bool HasLivingAI()
-        {
-            foreach (var mate in mates)
-                if (mate.isActiveAndEnabled && mate.Health > 0) return true;
-            return false;
-        }
-
-        internal CrewDamageTarget GrappleGunner(int swivelIndex)
-        {
-            if (!ship || !ship.Rig || ship.Flooding.IsSunk ||
-                (uint)swivelIndex >= ship.Rig.SwivelGuns.Length) return null;
-            Vector3 station = ship.Rig.SwivelGuns[swivelIndex].Station.position;
-            CrewMate nearest = null;
-            float best = float.PositiveInfinity;
-            foreach (var mate in mates)
-            {
-                if (!mate.isActiveAndEnabled || mate.Health <= 0 || mate.CurrentDeck != ship ||
-                    mate.transform.parent != ship.transform) continue;
-                Vector3 foot = mate.CombatFoot;
-                var local = ship.transform.InverseTransformPoint(foot);
-                if (local.z < 0f || local.z > ship.Definition.Length || local.y < 0f ||
-                    Mathf.Abs(local.x) > ship.Definition.HalfBreadth(local.z, local.y) + CrewPlayer.BodyRadius) continue;
-                float distance = (foot - station).sqrMagnitude;
-                if (distance >= best) continue;
-                nearest = mate;
-                best = distance;
-            }
-            return nearest;
         }
 
         internal void BeginBoarding()

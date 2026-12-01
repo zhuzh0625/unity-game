@@ -8,7 +8,7 @@ namespace Galleon
     {
         const int AimBandCount = 3;
         const int QuarterdeckShotInterval = 12;
-        enum GunWork { Unavailable, Standby, Reload, Ready }
+        enum GunWork { Unavailable, Preload, Reload, Ready }
 
         // Each berth has a fixed manifest. Replacing an AI with the player leaves the other names in place.
         static readonly string[][] PirateNames =
@@ -179,8 +179,9 @@ namespace Galleon
             nextPlan = 0f;
         }
 
-        bool PlayerUses(Role role, int index) => playerAtPost && playerAtPost.Health > 0 &&
-            playerRole == role && playerIndex == index;
+        bool PlayerUses(Role role, int index) =>
+            (playerAtPost && playerAtPost.Health > 0 && playerRole == role && playerIndex == index) ||
+            (role == Role.Gun && playerMember && playerMember.ReservesGun(ship, index));
 
         void Update()
         {
@@ -192,7 +193,6 @@ namespace Galleon
             }
             RefreshCaptain();
             if (ship.IsFleetShip) ChooseFleetTarget();
-            if (HasLivingAI() && ship.TryLaunchAIGrapple()) return;
             var commander = Captain.Health > 0 ? Captain as CrewMate : deputy;
             bool opposing = enemy && !enemy.Flooding.IsSunk;
             Vector3 delta = opposing ? Centre(enemy) - Centre(ship) : Vector3.zero;
@@ -305,9 +305,12 @@ namespace Galleon
             }
             // Walking routes use physics queries against the moving deck.
             if (bestGun != GunWork.Unavailable) Physics.SyncTransforms();
+            StaffHookGun(GunWork.Ready);
             if (bestGun == GunWork.Ready) StaffGuns(GunWork.Ready);
+            if (opposing) StaffReadySwivels();
+            StaffHookGun(GunWork.Reload);
             if (bestGun >= GunWork.Reload) StaffGuns(GunWork.Reload);
-            if (bestGun >= GunWork.Standby) StaffGuns(GunWork.Standby);
+            if (bestGun >= GunWork.Preload) StaffGuns(GunWork.Preload);
             if (commander && (assignments & 1 << commander.Slot) == 0 && !PlayerUses(Role.Helm, -1))
             {
                 commander.Assign(Role.Helm);
@@ -330,6 +333,7 @@ namespace Galleon
 
         GunWork PrepareGuns(bool opposing)
         {
+            ChooseHookGun(opposing);
             if (!ship.IsFleetShip) return ClassifyGuns(opposing, null);
 
             System.Array.Clear(fleetGunCounts, 0, fleetGunCounts.Length);
@@ -349,13 +353,13 @@ namespace Galleon
                 if (loaded.HasValue && loaded.Value != ready) continue;
                 reservedGuns[i] = false;
                 var work = GunWork.Unavailable;
-                if (opposing && ship.Rig.Guns[i] && !PlayerUses(Role.Gun, i) && !ship.IsGunSubmerged(i))
+                if (ship.Rig.Guns[i] && !PlayerUses(Role.Gun, i) && !ship.IsGunSubmerged(i))
                 {
-                    bool canAim = ship.IsFleetShip ? SelectFleetGunTarget(i) : TryAim(i, out _);
+                    bool canAim = opposing && (ship.IsFleetShip ? SelectFleetGunTarget(i) : TryAim(i, out _));
                     if (canAim) work = ready ? GunWork.Ready : GunWork.Reload;
-                    else if (GunSide(i) == side) work = GunWork.Standby;
+                    else if (!ready) work = GunWork.Preload;
                 }
-                if (ship.IsFleetShip && work == GunWork.Unavailable) fleetGunTargets[i] = null;
+                if (ship.IsFleetShip && work <= GunWork.Preload) fleetGunTargets[i] = null;
                 gunWork[i] = work;
                 if (work > best) best = work;
             }
@@ -401,7 +405,7 @@ namespace Galleon
                     if (!CanAssign(mate)) continue;
                     float distance = paths.WalkingDistance(mate.transform.localPosition, gunFeet[gun]);
                     if (float.IsPositiveInfinity(distance)) continue;
-                    // The nearest hand takes a live shot; routine loading and watch go to gunners first.
+                    // The nearest hand takes a live shot; routine loading goes to gunners first.
                     int dutyOrder = work == GunWork.Ready || mate.Duty == CrewDuty.Gunner ? 0 : 1;
                     gunCandidates.Add((dutyOrder, distance, mate, gun));
                 }
@@ -536,7 +540,7 @@ namespace Galleon
             if (aimBandByGun == null ||
                 gunIndex < 0 || gunIndex >= aimBandByGun.Length) return false;
             NavalShip target = ship.IsFleetShip ? fleetGunTargets[gunIndex] : enemy;
-            return TryAimAtShip(gunIndex, target, out angles);
+            return TryAimAmmunition(gunIndex, target, out angles);
         }
 
         bool TryAimAtShip(int gunIndex, NavalShip enemy, out Vector2 angles)

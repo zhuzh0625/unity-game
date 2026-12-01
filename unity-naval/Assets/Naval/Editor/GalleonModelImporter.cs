@@ -11,7 +11,7 @@ using UnityEngine.Rendering;
 namespace Galleon.Editor
 {
     // Import once in the editor. Both ships then instantiate the same mesh assets.
-    [ScriptedImporter(4, "r13mesh")]
+    [ScriptedImporter(10, "r13mesh")]
     public sealed class GalleonModelImporter : ScriptedImporter
     {
         const string ShaderPath = "Assets/Naval/Shaders/GalleonSurface.shader";
@@ -23,19 +23,38 @@ namespace Galleon.Editor
             ctx.DependsOnSourceAsset(ShaderPath);
             var shader = AssetDatabase.LoadAssetAtPath<Shader>(ShaderPath);
             if (shader == null) throw new InvalidDataException("Missing R13 surface shader.");
-            var material = new Material(shader) { name = "Hull wood, cloth and metal" };
-            ctx.AddObjectToAsset("Surface", material);
             var root = new GameObject(Path.GetFileNameWithoutExtension(ctx.assetPath));
             ctx.AddObjectToAsset("Galleon", root);
             Material lining = null;
+            ctx.DependsOnArtifact(DeckhandImporter.CargoMaterialPath);
+            var cargo = AssetDatabase.LoadAssetAtPath<Material>(DeckhandImporter.CargoMaterialPath);
 
             using var source = File.OpenRead(ctx.assetPath);
             using var zipped = new GZipStream(source, CompressionMode.Decompress);
             // Buffering avoids 12M individual decompressor calls for the original detailed geometry.
             using var buffered = new BufferedStream(zipped, 256 * 1024);
             using var data = new BinaryReader(buffered, Encoding.UTF8);
-            if (Encoding.ASCII.GetString(data.ReadBytes(4)) != "R13M" || data.ReadInt32() != 1)
+            var signature = Encoding.ASCII.GetString(data.ReadBytes(4));
+            int version = data.ReadInt32();
+            if (signature != "R13M" || (version != 1 && version != 2))
                 throw new InvalidDataException("Unexpected R13 file header.");
+            Material material;
+            if (version == 2)
+            {
+                string surfacePath = Path.GetDirectoryName(ctx.assetPath).Replace('\\', '/') + "/WeatheredHull.mat";
+                ctx.DependsOnArtifact(surfacePath);
+                material = AssetDatabase.LoadAssetAtPath<Material>(surfacePath);
+                // The material references a shader and a texture. During a cold asset
+                // refresh its saved property references can resolve after this import.
+                // Bind the material itself; the Player acceptance reads its rendered properties.
+                ctx.DependsOnArtifact(Path.GetDirectoryName(surfacePath).Replace('\\', '/') + "/FleetWeather.png");
+                if (!material) throw new InvalidDataException("Missing weathered hull material: " + surfacePath);
+            }
+            else
+            {
+                material = new Material(shader) { name = "Hull wood, cloth and metal" };
+                ctx.AddObjectToAsset("Surface", material);
+            }
             int count = data.ReadInt32();
             var near = new List<Renderer>();
             var far = new List<Renderer>();
@@ -43,7 +62,7 @@ namespace Galleon.Editor
             {
                 string name = Encoding.UTF8.GetString(data.ReadBytes(data.ReadInt32()));
                 var pivot = ReadVector(data);
-                var mesh = ReadMesh(name, data);
+                var mesh = ReadMesh(name, data, version);
                 var part = new GameObject(name);
                 part.transform.SetParent(root.transform, false);
                 part.transform.localPosition = pivot;
@@ -66,6 +85,14 @@ namespace Galleon.Editor
                         if (!lining) throw new InvalidDataException("Missing ship lining material: " + path);
                     }
                     renderer.sharedMaterial = lining;
+                }
+                else if (name.StartsWith("AmmoBox_", StringComparison.Ordinal))
+                {
+                    renderer.sharedMaterial = cargo ? cargo : throw new InvalidDataException("Missing ammunition material.");
+                    part.layer = GalleonRig.CrewObstacleLayer;
+                    var obstacle = part.AddComponent<BoxCollider>();
+                    obstacle.center = mesh.bounds.center;
+                    obstacle.size = mesh.bounds.size;
                 }
                 else if (name == "ClearGlazing" && ctx.assetPath == BrigantineModelPath)
                 {
@@ -112,7 +139,7 @@ namespace Galleon.Editor
         static Vector3 ReadVector(BinaryReader data) =>
             new Vector3(data.ReadSingle(), data.ReadSingle(), data.ReadSingle());
 
-        static Mesh ReadMesh(string name, BinaryReader data)
+        static Mesh ReadMesh(string name, BinaryReader data, int version)
         {
             int count = data.ReadInt32();
             int indexCount = data.ReadInt32();
@@ -122,12 +149,14 @@ namespace Galleon.Editor
             var normal = new Vector3[count];
             var color = new Color32[count];
             var uv = new Vector2[count];
+            var weather = version == 2 ? new Vector2[count] : null;
             for (int i = 0; i < count; i++)
             {
                 position[i] = ReadVector(data);
                 normal[i] = new Vector3(data.ReadInt16(), data.ReadInt16(), data.ReadInt16()) / 32767f;
                 color[i] = new Color32(data.ReadByte(), data.ReadByte(), data.ReadByte(), data.ReadByte());
                 uv[i] = new Vector2(data.ReadInt16(), data.ReadInt16()) / 500f;
+                if (weather != null) weather[i] = new Vector2(data.ReadSingle(), data.ReadSingle());
             }
             var indices = new int[indexCount];
             for (int i = 0; i < indexCount; i++) indices[i] = data.ReadInt32();
@@ -136,6 +165,7 @@ namespace Galleon.Editor
             mesh.normals = normal;
             mesh.colors32 = color;
             mesh.uv = uv;
+            if (weather != null) mesh.uv2 = weather;
             mesh.SetTriangles(indices, 0);
             // Surface damage samples triangle vertices in the player, including after a build.
             if (!name.StartsWith("HULL_") && !name.StartsWith("INNER_") && !name.StartsWith("Collision_") && name != "TRANSOM_PLANKING")

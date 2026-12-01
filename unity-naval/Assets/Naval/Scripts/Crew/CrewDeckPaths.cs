@@ -25,6 +25,7 @@ namespace Galleon
         readonly List<Node> nodes = new();
         readonly Queue<Node> frontier = new();
         readonly Dictionary<int, Vector3> berths = new();
+        readonly List<Bounds> crateExclusions = new();
         readonly List<Vector3> measuredRoute = new();
         int search;
 
@@ -37,10 +38,22 @@ namespace Galleon
             var data = ship.Definition.Data;
             var floors = new List<MeshCollider>();
             foreach (Transform part in ship.Rig.transform)
+            {
+                // The importer bakes the mesh axes in hull space and retains each part's pivot.
+                if (part.gameObject.layer == GalleonRig.CrewObstacleLayer &&
+                    part.TryGetComponent<BoxCollider>(out var box))
+                {
+                    // Expand the fixed hull-local box by the standing sailor's envelope.
+                    // The graph's general physics capsule is lifted to clear stair treads.
+                    Vector3 clearance = new(CrewPlayer.BodyRadius * 2f, CrewPlayer.BodyHeight,
+                        CrewPlayer.BodyRadius * 2f);
+                    crateExclusions.Add(new Bounds(part.localPosition + box.center - Vector3.up * (clearance.y * .5f),
+                        box.size + clearance));
+                }
                 if ((part.name == "Collision_Decks" || part.name == "Collision_WeatherDeck" ||
-                    part.name == "Collision_Stairs" || part.name == "Collision_Companionway" ||
-                    part.name == "Collision_CabinFloor") && part.TryGetComponent(out MeshCollider mesh))
+                    part.name == "Collision_Stairs") && part.TryGetComponent(out MeshCollider mesh))
                     floors.Add(mesh);
+            }
 
             int half = Mathf.CeilToInt(data.beam * .5f / Cell);
             for (int z = 0; z <= Mathf.CeilToInt(data.length / Cell); z++)
@@ -73,6 +86,7 @@ namespace Galleon
             if (!floor.Raycast(new Ray(hull.TransformPoint(origin), -hull.up), out var hit, height + .5f) ||
                 Vector3.Dot(hit.normal, hull.up) < .48f) return;
             Vector3 foot = hull.InverseTransformPoint(hit.point);
+            if (OverlapsCrate(foot)) return;
             if (cells.TryGetValue(cell, out var column))
                 foreach (var other in column)
                     if (Mathf.Abs(other.foot.y - foot.y) < .08f) return;
@@ -87,8 +101,7 @@ namespace Galleon
         void Capsule(Vector3 localFoot, out Vector3 bottom, out Vector3 top)
         {
             var foot = hull.TransformPoint(localFoot);
-            // The sloop companionway rises 1.80 m in 1.17 m. The sphere's front
-            // needs .165 m of clearance on that incline before it can travel uphill.
+            // Lift the lower sphere so its front can clear the next stair tread.
             bottom = foot + hull.up * (Radius + .18f);
             top = foot + hull.up * (CrewPlayer.BodyHeight - Radius);
         }
@@ -109,6 +122,10 @@ namespace Galleon
         {
             var delta = hull.TransformDirection(to - from);
             if (delta.sqrMagnitude < .00001f) return true;
+            var localRay = new Ray(from, (to - from).normalized);
+            foreach (var bounds in crateExclusions)
+                if (bounds.Contains(from) || (bounds.IntersectRay(localRay, out float distance) &&
+                    distance <= delta.magnitude)) return false;
             Capsule(from, out var bottom, out var top);
             return !Physics.CapsuleCast(bottom, top, Radius, delta.normalized, delta.magnitude,
                 Mask, QueryTriggerInteraction.Ignore);
@@ -138,6 +155,7 @@ namespace Galleon
 
         internal bool TryRoute(Vector3 from, Vector3 to, List<Vector3> route)
         {
+            if (OverlapsCrate(from) || OverlapsCrate(to)) return false;
             var start = Nearest(from, .69f, true);
             var end = Nearest(to, .69f, true);
             if (start == null || end == null) return false;
@@ -200,6 +218,13 @@ namespace Galleon
             if (duty == CrewDuty.Captain && CrewStationFit.TryGetPose(ship, CrewPlayer.Role.Helm, -1, ship.Rig.Helm,
                 ship.Rig.Spawn.position, out var foot, out _)) return hull.InverseTransformPoint(foot);
             return Berth(slot);
+        }
+
+        bool OverlapsCrate(Vector3 foot)
+        {
+            foreach (var bounds in crateExclusions)
+                if (bounds.Contains(foot)) return true;
+            return false;
         }
 
         internal Vector3 Berth(int slot)

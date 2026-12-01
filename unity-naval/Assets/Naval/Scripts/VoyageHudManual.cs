@@ -55,13 +55,13 @@ namespace Galleon
                 "砍刀　左键挥砍，按住可连续挥砍。\n" +
                 "药剂　左键喝药，1 秒后恢复 50 点生命。");
             ManualSection(486, 92, "船上岗位",
-                "E 接手岗位，再按一次可中断并离开。\n" +
-                "舵轮　A / D 转舵，W 加速，S 减速（停船）。\n" +
-                "舷炮　鼠标瞄准，左键或空格发射。\n" +
-                "旋转炮　按 E 接手，鼠标瞄准，左键发钩。\n" +
-                "射程 50 米，装填 10 秒，再按 E 离开。\n" +
-                "钩索两端按 E 拆钩，需 10 秒。全员阵亡判沉。\n" +
-                "接舷时可按 E 修补破口或操作舱底泵。");
+                "E 接手或离岗。舵轮 A/D 转舵，W/S 调帆。\n" +
+                "弹药箱按 E，选 1 火药、2 圆弹、3 葡萄弹、4 钩爪。\n" +
+                "舷炮先装火药，再取弹装入，每步按 E 用 1 秒。\n" +
+                "鼠标瞄准，左键发射，0.5 秒后出膛。钩爪射程 50 米。\n" +
+                "旋转炮射程 200 米，自动装填 10 秒。\n" +
+                "接舷后在绳端按 E 拆钩，需 10 秒。\n" +
+                "在破口或舱底泵按 E 修补或排水。");
             modeControls = ManualSection(486, 322, "本局操作", "");
             ManualBackButton = MenuButton(manualPanel, "BackToPause", "返回", 17, CloseManual);
             ManualBackButton.navigation = new Navigation { mode = Navigation.Mode.None };

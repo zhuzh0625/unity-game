@@ -46,10 +46,11 @@ namespace Galleon
                 Require(Crew.Health == 0 && Crew.IsDead && !Crew.IsAiming && Crew.StationName.Length == 0,
                     "direct enemy round kills sailor and releases gun");
                 yield return WaitForLife(false, lastEnemyImpact, gun);
-                yield return WalkOutOfHold(true);
+                yield return WalkAfterRespawn(true);
                 yield return SwimLife();
-                yield return WalkOutOfHold(false);
-                yield return SampleRespawnArea();
+                yield return WalkAfterRespawn(false);
+                SampleRespawnArea();
+                if (Small) yield return WalkAcrossClosedHatch();
                 yield return HardLanding();
                 yield return SinkWhileDead();
                 game.ReturnToMenu();
@@ -270,18 +271,31 @@ namespace Galleon
             yield return WaitForLife(true, drowned);
         }
 
-        IEnumerator WalkOutOfHold(bool capture)
+        IEnumerator WalkAfterRespawn(bool capture)
         {
             Crew.ReadDeviceInput = false;
             var foot = CrewOnShip;
+            if (Small)
+            {
+                CheckWeatherFoot(foot);
+                yield return new WaitForEndOfFrame();
+                CheckWeatherRespawnView();
+                if (capture) yield return Photograph("respawn-" + type);
+                yield return WalkAwayFromWeatherRespawn(foot);
+            }
+            else
+            {
+                yield return WalkOutOfHold(foot, capture);
+            }
+            Crew.ReadDeviceInput = true;
+        }
+
+        IEnumerator WalkOutOfHold(Vector3 foot, bool capture)
+        {
             CheckLowerFoot(foot);
             yield return new WaitForEndOfFrame();
-            if (Small) CheckCabinView();
             if (capture) yield return Photograph("respawn-" + type);
-            var route = Small ? new[] {
-                new Vector3(1,1.04f,9.02f), new Vector3(1,1.04f,7.15f),
-                new Vector3(0,1.04f,7.15f), new Vector3(0,2.84f,9.12f)
-            } : new[] {
+            var route = new[] {
                 new Vector3(foot.x,1.65f,11.85f), new Vector3(0,1.65f,12.23f),
                 new Vector3(0,2.9f,14.35f), new Vector3(0,4.15f,16.50f)
             };
@@ -289,13 +303,13 @@ namespace Galleon
                 yield return HoldRouteCheck.WalkTo(game, target, (ok, label, detail) => Require(ok, label + " " + detail));
             Require(!Crew.IsSwimming && !Crew.IsDead && CrewOnShip.y > foot.y + 1.45f,
                 $"walked unassisted from lower-deck respawn {foot:F2} to upper deck {CrewOnShip:F2}");
-            Crew.ReadDeviceInput = true;
         }
 
-        void CheckCabinView()
+        void CheckWeatherRespawnView()
         {
             var skin = Array.Find(Crew.GetComponentsInChildren<SkinnedMeshRenderer>(),
                 r => r.sharedMesh && r.sharedMesh.name == "Body");
+            Require(skin, "respawned player's body is available to render");
             var camera = game.MainCamera;
             int visible = 0;
             float bottom = 1f, top = 0f;
@@ -312,7 +326,7 @@ namespace Galleon
                 bottom = Mathf.Min(bottom, point.y);
             }
             Require(SailorOnCamera(skin) && visible >= 3 && top - bottom >= .12f,
-                $"initial cabin view from {CrewOnShip:F2}: visible body bones={visible}, viewport height={top - bottom:F2}, drawable={SailorDrawable(skin)}");
+                $"initial weather-deck view from {CrewOnShip:F2}: visible body bones={visible}, viewport height={top - bottom:F2}");
         }
 
         void CheckLowerFoot(Vector3 local)
@@ -325,37 +339,139 @@ namespace Galleon
                 hit.transform.IsChildOf(hull) && Vector3.Dot(hit.normal, up) > .8f;
             bool clear = !Physics.CheckCapsule(foot + up * .235f, foot + up * 1.355f, .205f,
                 Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
-            bool central = Small ? Mathf.Abs(local.x) < 1.2f && local.z > 8.5f && local.z < 10.6f
-                : Mathf.Abs(local.x) < 1.4f && local.z > 10.2f && local.z < 12.2f;
-            Require(central && Mathf.Abs(local.y - (Small ? 1.04f : 1.65f)) < .18f && floor && clear,
+            bool central = Mathf.Abs(local.x) < 1.4f && local.z > 10.2f && local.z < 12.2f;
+            Require(central && Mathf.Abs(local.y - 1.65f) < .18f && floor && clear,
                 $"central lower deck {local:F2}, foot on {(hit.collider ? hit.collider.name : "nothing")}, capsule clear={clear}");
         }
 
-        IEnumerator SampleRespawnArea()
+        bool TryWeatherDeckFoot(Vector3 local, out Vector3 floor)
         {
-            Require(CrewRespawnArea.TryPickLocalFoot(Ship, out var first), "found a supported lower deck spawn");
+            local.y = Ship.Definition.Data.deckCrown + .15f;
+            return TrySloopWeatherDeck(Ship, local, local.y - Ship.Definition.Data.mainDeck + .10f, out floor);
+        }
+
+        static bool OnSloopWeatherDeck(NavalShip vessel, Vector3 localFoot)
+        {
+            if (!vessel || !vessel.Rig || vessel.Definition.Type != ShipType.Sloop) return false;
+            const float tolerance = .13f;
+            Physics.SyncTransforms();
+            return TrySloopWeatherDeck(vessel, localFoot + Vector3.up * tolerance, 2f * tolerance, out _);
+        }
+
+        static bool TrySloopWeatherDeck(NavalShip vessel, Vector3 localOrigin, float range, out Vector3 floor)
+        {
+            var hull = vessel.transform;
+            var up = hull.up;
+            floor = default;
+            if (!Physics.Raycast(hull.TransformPoint(localOrigin), -up, out var hit, range,
+                    Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore) ||
+                hit.transform != vessel.Rig.transform.Find("Collision_WeatherDeck") || Vector3.Dot(hit.normal, up) < .8f)
+                return false;
+            floor = hull.InverseTransformPoint(hit.point);
+            return true;
+        }
+
+        void CheckWeatherFoot(Vector3 local)
+        {
+            var hull = Ship.transform;
+            var up = hull.up;
+            var foot = hull.TransformPoint(local);
+            bool supported = OnSloopWeatherDeck(Ship, local);
+            bool clear = !Physics.CheckCapsule(foot + up * .235f, foot + up * 1.355f, .205f,
+                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            bool open = !Physics.Raycast(foot + up * .10f, up, 4f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            Require(supported && clear && open,
+                $"open-weather-deck foot {local:F2}, support={supported}, capsule clear={clear}, overhead clear={open}");
+        }
+
+        IEnumerator WalkAwayFromWeatherRespawn(Vector3 foot)
+        {
+            var hull = Ship.transform;
+            var origin = hull.TransformPoint(foot);
+            foreach (var direction in new[] { Vector3.forward, Vector3.back, Vector3.right, Vector3.left })
+            {
+                const float distance = .60f;
+                var target = foot + direction * distance;
+                if (!TryWeatherDeckFoot(Vector3.Lerp(foot, target, .5f), out _) ||
+                    !TryWeatherDeckFoot(target, out var floor) || Mathf.Abs(floor.y - foot.y) > .15f ||
+                    Physics.CapsuleCast(origin + hull.up * .33f, origin + hull.up * 1.35f, .21f,
+                        hull.TransformDirection(direction), out _, distance, Physics.DefaultRaycastLayers,
+                        QueryTriggerInteraction.Ignore)) continue;
+                yield return HoldRouteCheck.WalkTo(game, floor, (ok, label, detail) => Require(ok, label + " " + detail));
+                Require(!Crew.IsDead && !Crew.IsSwimming && !Crew.IsClimbing && Vector3.Distance(CrewOnShip, foot) > .45f,
+                    $"walked directly away from weather-deck respawn {foot:F2} to {CrewOnShip:F2}");
+                CheckWeatherFoot(CrewOnShip);
+                yield break;
+            }
+            throw new InvalidOperationException($"no unobstructed movement from weather-deck respawn {foot:F2}");
+        }
+
+        IEnumerator WalkAcrossClosedHatch()
+        {
+            var rig = Ship.Rig.transform;
+            var hatch = rig.Find("HatchGrating");
+            Require(hatch && hatch.TryGetComponent<MeshFilter>(out var mesh) && mesh.sharedMesh &&
+                mesh.sharedMesh.bounds.size.x > 1f && mesh.sharedMesh.bounds.size.z > 1f && mesh.sharedMesh.bounds.size.y < .45f &&
+                hatch.GetComponentsInChildren<Collider>(true).Length == 0 &&
+                !rig.Find("Companionway") && !rig.Find("Collision_Companionway") &&
+                !rig.Find("Collision_CabinFloor") && !rig.Find("Collision_CabinWalls"),
+                "flat decorative hatch has no separate collider, companionway, or cabin collision");
+            var renderer = hatch.GetComponent<MeshRenderer>();
+            Require(renderer && SailorDrawable(renderer), "closed grating renderer is active");
+            var localPosition = hatch.localPosition;
+            var localRotation = hatch.localRotation;
+            Physics.SyncTransforms();
+            foreach (float x in new[] { -.42f, 0f, .42f })
+            foreach (float z in new[] { 7.55f, 8.11f, 8.68f })
+                Require(TryWeatherDeckFoot(new Vector3(x, 0, z), out _),
+                    $"continuous weather-deck collision under closed grating at x={x:F2}, z={z:F2}");
+
+            bool photoDeck = TryWeatherDeckFoot(new Vector3(1.05f, 0, 7.15f), out var photoFoot);
+            bool aftDeck = TryWeatherDeckFoot(new Vector3(0, 0, 7.15f), out var aft);
+            bool centerDeck = TryWeatherDeckFoot(new Vector3(0, 0, 8.11f), out var middle);
+            bool foreDeck = TryWeatherDeckFoot(new Vector3(0, 0, 9.15f), out var fore);
+            Require(photoDeck && aftDeck && centerDeck && foreDeck, "weather deck supports both approaches and the center of the grating");
+            Crew.ReadDeviceInput = false;
+            Fixture(photoFoot);
+            var gaze = Ship.transform.InverseTransformDirection(game.MainCamera.transform.forward);
+            float yaw = Mathf.Atan2(gaze.x, gaze.z) * Mathf.Rad2Deg;
+            float pitch = -Mathf.Asin(Mathf.Clamp(gaze.y, -1f, 1f)) * Mathf.Rad2Deg;
+            Tick(new CrewCommand { Look = new Vector2(Mathf.DeltaAngle(yaw, 0f) / .115f, (pitch - 46f) / .10f) });
+            yield return new WaitForEndOfFrame();
+            Require(SailorOnCamera(renderer), "closed grating is in the normal third-person game camera");
+            yield return Photograph("closed-hatch-" + type);
+
+            yield return HoldRouteCheck.WalkTo(game, aft, (ok, label, detail) => Require(ok, label + " " + detail));
+            yield return HoldRouteCheck.WalkTo(game, middle, (ok, label, detail) => Require(ok, label + " " + detail));
+            CheckWeatherFoot(CrewOnShip);
+            yield return UseKey();
+            Require(Crew.StationName.Length == 0 && !Crew.Prompt.Contains("舱门") &&
+                SailorDrawable(renderer) && Vector3.Distance(hatch.localPosition, localPosition) < .001f &&
+                Quaternion.Angle(hatch.localRotation, localRotation) < .1f,
+                "E at the center leaves the sailor free and the grating closed");
+            yield return HoldRouteCheck.WalkTo(game, fore, (ok, label, detail) => Require(ok, label + " " + detail));
+            yield return Frames(4);
+            CheckWeatherFoot(CrewOnShip);
+            Require(!Crew.IsDead && !Crew.IsSwimming && !Crew.IsClimbing,
+                $"crossed the grating from aft {aft:F2} via {middle:F2} to the fore deck {CrewOnShip:F2}");
+            Crew.ReadDeviceInput = true;
+        }
+
+        void SampleRespawnArea()
+        {
+            string deck = Small ? "weather deck" : "lower deck";
+            Require(CrewRespawnArea.TryPickLocalFoot(Ship, out var first), $"found a supported {deck} spawn");
             float spread = 0f;
-            CheckLowerFoot(first);
+            if (Small) CheckWeatherFoot(first);
+            else CheckLowerFoot(first);
             for (int i = 0; i < 12; i++)
             {
-                Require(CrewRespawnArea.TryPickLocalFoot(Ship, out var local), $"lower-deck sample {i + 1} found");
-                CheckLowerFoot(local);
+                Require(CrewRespawnArea.TryPickLocalFoot(Ship, out var local), $"{deck} sample {i + 1} found");
+                if (Small) CheckWeatherFoot(local);
+                else CheckLowerFoot(local);
                 spread = Mathf.Max(spread, Vector3.Distance(first, local));
             }
-            Require(spread > .28f, $"random lower-deck selection covered {spread:F2} metres");
-            if (Small)
-            {
-                // On either side of the mast the preferred angle can put the camera against the post.
-                Crew.ReadDeviceInput = false;
-                foreach (float x in new[] { -.43f, .43f })
-                {
-                    Fixture(new Vector3(x, 1.076f, 9.85f));
-                    Crew.ResetRespawnView();
-                    yield return new WaitForEndOfFrame();
-                    CheckCabinView();
-                }
-            }
-            yield return null;
+            Require(spread > .28f, $"random {deck} selection covered {spread:F2} metres");
         }
 
         IEnumerator HardLanding()

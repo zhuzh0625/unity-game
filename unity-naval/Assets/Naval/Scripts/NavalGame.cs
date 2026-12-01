@@ -72,6 +72,7 @@ namespace Galleon
             int sailorCheck = Array.IndexOf(args, "-sailor-check");
             int boardingCheck = Array.IndexOf(args, "-boarding-check");
             int grappleCheck = Array.IndexOf(args, "-grapple-check");
+            int ammoCheck = Array.IndexOf(args, "-ammo-check");
             int lifeCheck = Array.IndexOf(args, "-life-check");
             int combatCheck = Array.IndexOf(args, "-combat-check");
             int medicineCheck = Array.IndexOf(args, "-medicine-check");
@@ -123,6 +124,8 @@ namespace Galleon
                     FleetCheck.BeginBoarding(this, args[boardingCheck + 1]);
                 else if (grappleCheck >= 0 && grappleCheck + 1 < args.Length)
                     FleetCheck.BeginGrapple(this, args[grappleCheck + 1]);
+                else if (ammoCheck >= 0 && ammoCheck + 1 < args.Length)
+                    FleetCheck.BeginAmmunition(this, args[ammoCheck + 1]);
                 else if (lifeCheck >= 0 && lifeCheck + 1 < args.Length)
                     FleetCheck.BeginLife(this, args[lifeCheck + 1]);
                 else if (combatCheck >= 0 && combatCheck + 1 < args.Length)

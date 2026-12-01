@@ -127,7 +127,11 @@ namespace Galleon
         RoundShot LaunchFloodedFireShot(int index, float yaw, float pitch)
         {
             Require(!FindAnyObjectByType<RoundShot>(), "isolated gun has a clear shot scene");
-            Ship.Load(index);
+            if (Ship.GetGunLoad(index) == CannonAmmo.None)
+                Require(Ship.TryLoad(index, CannonAmmo.Powder), "prime the isolated round-shot fixture");
+            if (Ship.GetGunLoad(index) == CannonAmmo.Powder)
+                Require(Ship.TryLoad(index, CannonAmmo.Round), "load a round for the isolated shot");
+            Require(Ship.GetGunLoad(index) == CannonAmmo.Round, "isolated shot uses the round-shot trajectory");
             Require(Ship.Fire(index, yaw, pitch), $"cannon {index} launches a real shot at yaw={yaw:F1}, pitch={pitch:F1}");
             var shot = FindAnyObjectByType<RoundShot>();
             Require(shot, "launched projectile is present in the scene");
@@ -329,13 +333,26 @@ namespace Galleon
             Leave();
         }
 
+        IEnumerator PrepareRangeGun(int index)
+        {
+            // The preceding AI battery case can leave a primed or fully loaded gun.
+            if (Ship.GetGunLoad(index) == CannonAmmo.None)
+                yield return PreparePlayerGun(index, CannonAmmo.Round);
+            else if (Ship.GetGunLoad(index) == CannonAmmo.Powder)
+            {
+                Leave();
+                yield return CollectSupply(CannonAmmo.Round, SupplyBoxFor(index));
+                MoveToTestGun(index);
+                yield return UseKey();
+                yield return Frames(CannonLoadFrames);
+            }
+            Require(Crew.IsAiming && Ship.GetGunLoad(index) == CannonAmmo.Round,
+                "range fixture has an occupied, fully prepared round-shot cannon");
+        }
+
         IEnumerator FireAtRangeBoundary(int index, Transform gun, bool submerged)
         {
-            for (int frame = 0; frame < 320 && !Ship.IsLoaded(index); frame++)
-            {
-                Crew.Tick(default, FloodedFireStep);
-                yield return null;
-            }
+            yield return PrepareRangeGun(index);
             Vector3 origin = gun.position;
             float pitch = NavalShip.MaxGunPitch;
             if (submerged)
@@ -394,6 +411,7 @@ namespace Galleon
 
                 Time.captureDeltaTime = rangeStep;
                 Tick(new CrewCommand { FirePressed = true });
+                yield return WaitForBroadsideDischarge(Ship, index);
                 var shot = FindAnyObjectByType<RoundShot>();
                 var gunnerField = typeof(RoundShot).GetField("gunner", FloodedFirePrivateInstance);
                 Require(shot && !Ship.IsLoaded(index) && (CrewDamageTarget)gunnerField.GetValue(shot) == Crew,
@@ -465,26 +483,33 @@ namespace Galleon
             Transform gun = Ship.Rig.Guns[index];
             yield return Frames(3);
             Enter("右舷炮");
-            for (int frame = 0; frame < 320 && !Ship.IsLoaded(index); frame++)
-            {
-                Crew.Tick(default, FloodedFireStep);
-                yield return null;
-            }
+            yield return PrepareRangeGun(index);
 
             Tick(new CrewCommand { Look = Vector2.up * 1000f });
-            // The broadside rolls with the deck. Choose an airborne range-edge sample
-            // from the live sight, then capture all launch measurements on that frame.
+            // Leave clearance for the deck to roll while the fuse burns.
             bool sightAvailable = Crew.TryGetGunSightPoint(500f, out var sight);
             float initialHeight = sight.y;
             double deadline = Time.timeAsDouble + 20d;
-            while (sightAvailable && sight.y <= 2f && Time.timeAsDouble < deadline)
+            while (sightAvailable && sight.y <= 4.5f && Time.timeAsDouble < deadline)
             {
                 yield return null;
                 sightAvailable = Crew.TryGetGunSightPoint(500f, out sight);
             }
-            Require(sightAvailable && sight.y > 2f,
-                $"moving gun's predicted 500m endpoint is airborne: initial y={initialHeight:F3}m, launch y={sight.y:F3}m");
+            Require(sightAvailable && sight.y > 4.5f,
+                $"moving gun has an airborne aim point with roll clearance: initial y={initialHeight:F3}m, aim y={sight.y:F3}m");
+            Vector3 triggerPosition = gun.position;
+            Tick(new CrewCommand { FirePressed = true });
+            yield return WaitForBroadsideDischarge(Ship, index);
+            var shot = FindAnyObjectByType<RoundShot>();
+            var gunnerField = typeof(RoundShot).GetField("gunner", FloodedFirePrivateInstance);
+            var rangeOriginField = typeof(RoundShot).GetField("rangeOrigin", FloodedFirePrivateInstance);
+            Require(shot && !Ship.IsLoaded(index) && (CrewDamageTarget)gunnerField.GetValue(shot) == Crew,
+                "the occupied cannon fired while the ship was sailing");
             Vector3 origin = gun.position;
+            Require(Vector3.Distance(origin, (Vector3)rangeOriginField.GetValue(shot)) < .01f &&
+                HorizontalCannonRange(triggerPosition, origin) > 1f,
+                "the delayed round starts at the gun's launch position after sailing beyond its trigger position");
+            sightAvailable = Crew.TryGetGunSightPoint(500f, out sight);
             Vector3 direction = NavalShip.ShotDirection(gun, Crew.GunYaw, Crew.GunPitch);
             Vector3 acrossBore = Vector3.Cross(Vector3.up, direction).normalized;
             float sidewaysSpeed = Vector3.Dot(Ship.transform.forward * Ship.Speed, acrossBore);
@@ -493,11 +518,6 @@ namespace Galleon
                 Mathf.Abs(sightDrift) > 5f && Mathf.Abs(sightDrift / sidewaysSpeed - 500f / NavalShip.ShotSpeed) < .06f,
                 $"500m sight point shifts {sightDrift:+0.00;-0.00}m with {sidewaysSpeed:+0.00;-0.00}m/s across the bore");
 
-            Tick(new CrewCommand { FirePressed = true });
-            var shot = FindAnyObjectByType<RoundShot>();
-            var gunnerField = typeof(RoundShot).GetField("gunner", FloodedFirePrivateInstance);
-            Require(shot && !Ship.IsLoaded(index) && (CrewDamageTarget)gunnerField.GetValue(shot) == Crew,
-                "the occupied cannon fired while the ship was sailing");
             Vector3 retired = Vector3.positiveInfinity;
             shot.gameObject.AddComponent<RangeRetirementProbe>().Record = point => retired = point;
             for (int frame = 0; shot && frame < 240; frame++)

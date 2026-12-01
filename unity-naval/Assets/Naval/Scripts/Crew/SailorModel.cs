@@ -6,7 +6,7 @@ namespace Galleon
 {
     internal sealed class SailorModel
     {
-        const string ModelName = "Deckhand_R06";
+        const string ModelName = "Deckhand_R07";
 
         readonly Transform stance;
         readonly CapsuleCollider hurtbox;
@@ -14,6 +14,7 @@ namespace Galleon
         readonly float swimCycleSeconds;
         readonly Renderer[] renderers;
         readonly Renderer hammer, pistol, cutlass;
+        readonly Renderer round, grape, grapple, powder;
         readonly GameObject medicineBottle;
         readonly Transform muzzle, spine, rightShoulder;
         readonly AnimationState pistolStride, medicineHold;
@@ -63,6 +64,12 @@ namespace Galleon
             var bottleRenderer = Array.Find(renderers, renderer => renderer.name == "MedicineBottle");
             if (!bottleRenderer) throw new InvalidOperationException(ModelName + " is missing its medicine bottle.");
             medicineBottle = bottleRenderer.gameObject;
+            Renderer Cargo(string name) => Array.Find(renderers, renderer => renderer.name == name)
+                ?? throw new InvalidOperationException(ModelName + " is missing " + name);
+            round = Cargo("CarryRound");
+            grape = Cargo("CarryGrape");
+            grapple = Cargo("CarryGrapple");
+            powder = Cargo("CarryPowder");
             var hierarchy = model.GetComponentsInChildren<Transform>(true);
             Transform Bone(string name)
             {
@@ -149,6 +156,20 @@ namespace Galleon
             SamplePose(clip, phase, dt);
         }
 
+        internal void PoseCarry(CannonAmmo item, bool moving, float phase, float dt)
+        {
+            string clip = item switch
+            {
+                CannonAmmo.Powder => moving ? "CarryPowderRun" : "CarryPowderIdle",
+                CannonAmmo.Round => moving ? "CarryRoundRun" : "CarryRoundIdle",
+                CannonAmmo.Grape => moving ? "CarryGrapeRun" : "CarryGrapeIdle",
+                CannonAmmo.Grapple => moving ? "CarryGrappleRun" : "CarryGrappleIdle",
+                CannonAmmo.None => moving ? "Run" : "Idle",
+                _ => throw new ArgumentOutOfRangeException(nameof(item))
+            };
+            Pose(clip, phase, dt);
+        }
+
         internal void PosePistol(float phase, bool moving, float stride, float dt, float pitch)
         {
             RestorePistolAim();
@@ -203,6 +224,10 @@ namespace Galleon
                 current.enabled = true;
                 blend = previous == null ? 1f : 0f;
                 hammer.enabled = clip == "Repair";
+                round.enabled = clip == "CarryRoundRun" || clip == "CarryRoundIdle";
+                grape.enabled = clip == "CarryGrapeRun" || clip == "CarryGrapeIdle";
+                grapple.enabled = clip == "CarryGrappleRun" || clip == "CarryGrappleIdle";
+                powder.enabled = clip == "CarryPowderRun" || clip == "CarryPowderIdle";
                 hurtbox.enabled = clip != "Prone";
                 hurtbox.direction = clip == "Swim" ? 2 : 1;
                 hurtbox.center = clip == "Swim" ? Vector3.zero : Vector3.up * .90f;

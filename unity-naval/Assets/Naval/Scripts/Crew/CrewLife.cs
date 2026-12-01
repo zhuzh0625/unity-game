@@ -74,6 +74,7 @@ namespace Galleon
         void Fall()
         {
             vaultDeck = null;
+            ClearAmmunition();
             suicideHeldSeconds = 0d;
             SetWeapon(CrewWeapon.None);
             Vector3 foot = sailor.Foot;

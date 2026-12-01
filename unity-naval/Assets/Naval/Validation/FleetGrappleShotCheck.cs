@@ -22,38 +22,36 @@ namespace Galleon
             Crew.ReadDeviceInput = false;
             using (new AcceptanceCompanyFixture(game.Ships.ToArray()))
             {
-                int starboard = Array.FindIndex(Ship.Rig.SwivelGuns, gun => Vector3.Dot(gun.RestForward, Ship.transform.right) > .7f);
-                int port = Array.FindIndex(Ship.Rig.SwivelGuns, gun => Vector3.Dot(gun.RestForward, Ship.transform.right) < -.7f);
-                Require(starboard >= 0 && port >= 0, "3v3 player can visit both model swivel stations");
+                int starboard = StarboardGun(Ship);
+                int port = Array.FindIndex(Ship.Rig.Guns, gun => Vector3.Dot(gun.forward, Ship.transform.right) < -.7f);
+                Require(starboard >= 0 && port >= 0 && LoadHook(Ship, starboard) && Ship.TryLoad(port, CannonAmmo.Powder) &&
+                    !Ship.TryLoad(port, CannonAmmo.Grapple),
+                    "only one cannon can hold a hook and the other can still be primed");
                 Ship.PlaceAtSea(new Vector3(920, 0, -280), 0);
                 Physics.SyncTransforms();
-                StandAtTestSwivel(starboard);
-                yield return WaitForGrapple(Ship, Time.timeAsDouble, "3v3 open sea initial load");
-                Tick();
+                ApproachGun(Ship.Rig.Guns[starboard]);
                 var before = SnapshotCannonPoints();
                 int friendly = game.FriendlyTickets, hostile = game.EnemyTickets;
-                yield return EnterTestSwivel(starboard);
-                Require(game.Ships.Where(s => !s.IsPirate).All(s => Vector3.Distance(s.transform.position, Ship.transform.position) > 100),
-                    "all three enemies are beyond hook range for the empty-sea shot");
+                yield return UseKey(Key.E);
+                Require(Crew.IsAiming, "player sights the loaded standard gun");
                 yield return SwivelMouse(mouse, Vector2.zero, click: true);
+                yield return WaitForBroadsideDischarge(Ship, starboard);
                 var shot = Ship.GetComponentInChildren<GrappleTether>();
                 Require(shot && Ship.GrappleInFlight && shot.Operator == Crew && shot.Source == Ship &&
-                    shot.SwivelIndex == starboard && Vector3.Distance(shot.Muzzle.position, shot.Origin) < .12f,
-                    "left click launches the player's shared hook from the starboard muzzle");
+                    shot.GunIndex == starboard && Vector3.Distance(shot.Muzzle.position, shot.Origin) < .12f,
+                    "left click launches the player's hook from the ordinary starboard gun");
                 var early = shot.transform.position;
                 yield return SwivelMouse(mouse, Vector2.zero, click: true);
                 yield return null;
                 yield return null;
                 var middle = shot.transform.position;
-                yield return UseKey(Key.E);
-                Require(!Crew.IsSwivelAiming, "E leaves the firing station with its hook in flight");
-                StandAtTestSwivel(port);
-                yield return EnterTestSwivel(port);
-                yield return SwivelMouse(mouse, Vector2.zero, click: true);
+                Require(!Ship.TryLoad(port, CannonAmmo.Grapple) && !Ship.Fire(port, 0f, 0f, Crew) && Ship.GetGunLoad(port) == CannonAmmo.Powder,
+                    "the other primed gun cannot take a second hook while the first is in flight");
+                yield return Frames(3);
                 var late = shot.transform.position;
                 Require(Ship.GrappleInFlight && Ship.GetComponentsInChildren<GrappleTether>().Single() == shot &&
-                    shot.SwivelIndex == starboard,
-                    "clicks at both occupied swivels leave only the original airborne projectile");
+                    shot.GunIndex == starboard,
+                    "attempts at both cannons leave only the original airborne projectile");
                 RequireCannonPoints(before, null, 0, null, "in-flight requests do not debit or credit any sailor");
                 float firstSlope = (middle.y - early.y) / HorizontalCannonRange(early, middle);
                 float secondSlope = (late.y - middle.y) / HorizontalCannonRange(middle, late);
@@ -79,31 +77,23 @@ namespace Galleon
                 }
                 finally { Time.timeScale = previousScale; }
                 for (int i = 0; Ship.GrappleInFlight && i < 60; i++) yield return null;
-                Require(!Ship.GrappleInFlight && !Ship.IsBoarding && Ship.GrappleReloadRemaining > 9.8f,
-                    "the missed physical shot starts a ten-second ship-wide reload");
+                Require(Ship.GrappleReady && !Ship.IsLoaded(starboard) && Ship.CanLoad(port, CannonAmmo.Grapple),
+                    "miss releases the ship and keeps each cannon's ammunition state");
                 RequireCannonPoints(before, Crew, -20, null, "empty-sea miss once for the actual player");
                 var afterMiss = SnapshotCannonPoints();
-                double readyAt = Time.timeAsDouble + Ship.GrappleReloadRemaining;
-
                 var target = game.Ships[4];
                 yield return UseKey(Key.E);
-                while (Time.timeAsDouble < readyAt - 1.2d) yield return null;
                 var direction = GrappleLane(target, starboard, 32f);
-                StandAtTestSwivel(starboard);
-                yield return EnterTestSwivel(starboard);
-                yield return PointSwivelWithMouse(mouse, Ship.Rig.SwivelGuns[starboard], SwivelTestAngles(direction), .16f, .12f);
-                while (Time.timeAsDouble < readyAt - .20d) yield return null;
+                Require(LoadHook(Ship, starboard), "the missed gun requires another powder and hook");
+                ApproachGun(Ship.Rig.Guns[starboard]);
+                yield return UseKey(Key.E);
+                var angles = GunTestAngles(Ship.Rig.Guns[starboard], direction);
+                yield return SwivelMouse(mouse, new Vector2(angles.x / .10f, angles.y / .085f));
                 yield return SwivelMouse(mouse, Vector2.zero, click: true);
-                Require(!Ship.GrappleReady && !Ship.GrappleInFlight && !Ship.IsBoarding,
-                    "left click just before the ten-second reload cannot fire at the sighted enemy");
-                while (!Ship.GrappleReady && Time.timeAsDouble < readyAt + .1d) yield return null;
-                Require(Ship.GrappleReady && Math.Abs(Time.timeAsDouble - readyAt) <= Step + .001d,
-                    "both swivels share the same ten-second readiness deadline");
-                RequireCannonPoints(afterMiss, null, 0, null, "a rejected loading input does not score");
-                yield return SwivelMouse(mouse, Vector2.zero, click: true);
+                yield return WaitForBroadsideDischarge(Ship, starboard);
                 var caught = Ship.GetComponentInChildren<GrappleTether>();
-                Require(caught && caught.Operator == Crew && caught.SwivelIndex == starboard && Ship.GrappleInFlight,
-                    "the reloaded player swivel launches at the enemy selected from this side");
+                Require(caught && caught.Operator == Crew && caught.GunIndex == starboard && Ship.GrappleInFlight,
+                    "manual fire from the resupplied ordinary cannon uses the selected sightline");
                 for (int i = 0; Ship.GrappleInFlight && i < 60; i++) yield return null;
                 Require(Ship.BoardingOpponent == target && target.BoardingOpponent == Ship && !caught.FlightTrail.enabled &&
                     game.FriendlyTickets == friendly && game.EnemyTickets == hostile,
@@ -132,14 +122,18 @@ namespace Galleon
                 Ship.PlaceAtSea(centre, 0f);
                 ai.PlaceAtSea(centre + Vector3.right * 34f, 180f);
                 Physics.SyncTransforms();
-                yield return WaitForGrapple(ai, Time.timeAsDouble, "AI test swivel load");
-                var before = SnapshotCannonPoints();
+
                 int friendly = game.FriendlyTickets, hostile = game.EnemyTickets;
                 ai.Company.enabled = true;
-                for (int i = 0; !ai.GrappleInFlight && i < 15; i++) yield return null;
+                for (int i = 0; !ai.GrappleInFlight && i < 2000; i++) yield return null;
                 var shot = ai.GetComponentInChildren<GrappleTether>();
                 Require(shot && ai.GrappleInFlight && shot.Source == ai && shot.Operator is CrewMate hand &&
                     ai.Company.Mates.Contains(hand) && hand.Health > 0, "the automatic launcher attributes the real shot to a living sailor on that ship");
+                // Other live gunners can already have round shot in the air when the hook
+                // leaves. Pause those independent awards while checking only hook attribution.
+                var unrelatedShots = FindObjectsByType<RoundShot>(FindObjectsSortMode.None);
+                foreach (var ball in unrelatedShots) ball.enabled = false;
+                var before = SnapshotCannonPoints();
                 var gunner = shot.Operator;
                 ai.Company.enabled = false;
                 if (snatch)
@@ -148,14 +142,14 @@ namespace Galleon
                     rival.PlaceAtSea(centre - Vector3.right * 18f, 0f);
                     Physics.SyncTransforms();
                     var mark = Ship.Rig.LeakOutside[1];
-                    Require(rival.TryAttachGrapple(Ship, 1, mark.position, mark.forward),
+                    Require(LaunchFixtureHook(rival, 1) && rival.TryAttachGrapple(Ship, 1, mark.position, mark.forward),
                         "a second navy ship claims the target before the first projectile strikes");
                 }
                 for (int i = 0; ai.GrappleInFlight && i < 60; i++) yield return null;
                 if (snatch)
                 {
-                    Require(!ai.IsBoarding && !ai.GrappleInFlight && !ai.GrappleReady && Ship.BoardingOpponent == rival,
-                        "the real incoming hook is rejected by the already attached target and starts reloading");
+                    Require(!ai.IsBoarding && !ai.GrappleInFlight && ai.GrappleReady && Ship.BoardingOpponent == rival,
+                        "the real incoming hook is rejected by the already attached target and leaves its cannon empty");
                     shot.Miss();
                     shot.Release();
                     RequireCannonPoints(before, gunner, -20, null, "one AI miss even after repeated retirement calls");
@@ -166,6 +160,7 @@ namespace Galleon
                     RequireCannonPoints(before, gunner, 100, null, "successful AI hook credits only its actual operator");
                 }
                 Require(game.FriendlyTickets == friendly && game.EnemyTickets == hostile, "AI grapple scoring leaves both teams' tickets intact");
+                foreach (var ball in unrelatedShots) if (ball) ball.enabled = true;
             }
             game.ReturnToMenu();
             yield return null;

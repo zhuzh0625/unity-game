@@ -142,7 +142,7 @@ namespace Galleon
                 $"{name} Space with direction, no Shift: jump={jumpSpeed:F2} m/s measured sprint={sprint:F2} m/s");
             var animation = Crew.GetComponentInChildren<Animation>(true);
             var body = Crew.GetComponentInChildren<SkinnedMeshRenderer>(true);
-            Require(animation && animation.name == "Deckhand_R06" && IsPose(animation, "Run"),
+            Require(animation && animation.name == "Deckhand_R07" && IsPose(animation, "Run"),
                 $"{name} jumping uses imported R06 Run");
             float crossingY = float.NegativeInfinity;
             float peak = CrewOnShip.y;

@@ -5,6 +5,8 @@ using System.Collections.Generic;
 
 namespace Galleon
 {
+    public enum CannonAmmo { None, Powder, Round, Grape, Grapple }
+
     [DefaultExecutionOrder(-150)]
     public sealed partial class NavalShip : MonoBehaviour
     {
@@ -15,6 +17,7 @@ namespace Galleon
         internal const float ShotSpeed = 180f;
         internal const float ShotDrop = 12f;
         internal const float ShotSpawnOffset = 1.4f;
+        internal const double BroadsideFireDelay = .5d;
 
         public ShipDefinition Definition { get; private set; }
 
@@ -66,7 +69,8 @@ namespace Galleon
             }
         }
 
-        bool[] loaded;
+        CannonAmmo[] loaded;
+        Coroutine[] ignitions;
         Vector2 centre; // World X/Z of the amidships pivot.
         float requestedHelm;
         float sailDisplay;
@@ -83,11 +87,12 @@ namespace Galleon
             Rig = GalleonRig.Create(transform, pirate, Definition);
             footprint = HullFootprint.For(Rig);
             shorelineWorld = GetComponentInParent<NavalWorld>();
-            loaded = new bool[Rig.Guns.Length];
+            loaded = new CannonAmmo[Rig.Guns.Length];
+            ignitions = new Coroutine[loaded.Length];
             Flooding = gameObject.AddComponent<HullFlooding>();
             Flooding.Initialize(Rig);
             Flooding.Sunk += SettleOnSinking;
-            ReloadGrapple();
+            ResetSwivelReload();
             Rig.SetSail(sailDisplay);
         }
 
@@ -107,7 +112,16 @@ namespace Galleon
         }
 
         bool HasGun(int index) => loaded != null && index >= 0 && index < loaded.Length && Rig.Guns[index];
-        public bool IsLoaded(int index) => HasGun(index) && loaded[index];
+        public CannonAmmo GetGunLoad(int index) => HasGun(index) ? loaded[index] : CannonAmmo.None;
+        public bool IsLoaded(int index) => HasGun(index) && IsProjectile(loaded[index]);
+
+        static bool IsProjectile(CannonAmmo ammo) =>
+            ammo == CannonAmmo.Round || ammo == CannonAmmo.Grape || ammo == CannonAmmo.Grapple;
+
+        internal bool IsIgniting(int index) => HasGun(index) && ignitions[index] != null;
+
+        public bool CanFire(int index) => IsLoaded(index) && !IsIgniting(index) && !IsBoarding && !Flooding.IsSunk && !IsGunSubmerged(index) &&
+            (loaded[index] != CannonAmmo.Grapple || GrappleReady);
 
         public bool IsGunSubmerged(int index)
         {
@@ -115,15 +129,20 @@ namespace Galleon
             return HasGun(index) && Flooding.WaterHeight >= Rig.transform.InverseTransformPoint(Rig.Guns[index].position).y;
         }
 
-        public void Load(int index) => Load(index, null);
-
-        internal void Load(int index, CrewDamageTarget operatorCrew)
+        public bool CanLoad(int index, CannonAmmo cargo)
         {
-            if (HasGun(index) && !loaded[index] && !Flooding.IsSunk && !IsGunSubmerged(index))
-            {
-                loaded[index] = true;
-                operatorCrew?.Score?.AddPoints(50);
-            }
+            if (!HasGun(index) || IsBoarding || Flooding.IsSunk || IsGunSubmerged(index)) return false;
+            if (cargo == CannonAmmo.Powder) return loaded[index] == CannonAmmo.None;
+            return loaded[index] == CannonAmmo.Powder && IsProjectile(cargo) &&
+                (cargo != CannonAmmo.Grapple || (GrappleReady && LoadedGrappleGun < 0));
+        }
+
+        public bool TryLoad(int index, CannonAmmo cargo, CrewDamageTarget worker = null)
+        {
+            if (!CanLoad(index, cargo)) return false;
+            loaded[index] = cargo;
+            worker?.Score?.AddPoints(20);
+            return true;
         }
 
         public static Vector3 ShotDirection(Transform gun, float yaw, float pitch)
@@ -190,22 +209,61 @@ namespace Galleon
         public bool Fire(int index, float yawDegrees, float pitchDegrees, CrewDamageTarget gunner = null)
             => Fire(index, yawDegrees, pitchDegrees, gunner, null);
 
+        internal bool IgniteBroadside(int index, float yaw, float pitch, CrewPlayer gunner, CannonShotFeedback feedback)
+        {
+            if (!CanFire(index)) return false;
+            ignitions[index] = StartCoroutine(FireAfterDelay(index, yaw, pitch, gunner, feedback));
+            return true;
+        }
+
+        IEnumerator FireAfterDelay(int index, float yaw, float pitch, CrewPlayer gunner, CannonShotFeedback feedback)
+        {
+            double due = Time.timeAsDouble + BroadsideFireDelay;
+            while (Time.timeAsDouble < due) yield return null;
+            ignitions[index] = null;
+            Fire(index, yaw, pitch, gunner, feedback);
+        }
+
+        void CancelIgnitions()
+        {
+            if (ignitions == null) return;
+            for (int i = 0; i < ignitions.Length; i++)
+            {
+                if (ignitions[i] == null) continue;
+                StopCoroutine(ignitions[i]);
+                ignitions[i] = null;
+            }
+        }
+
+        void OnDisable() => CancelIgnitions();
+
         internal bool Fire(int index, float yawDegrees, float pitchDegrees, CrewDamageTarget gunner, CannonShotFeedback feedback)
         {
-            if (!IsLoaded(index) || Flooding.IsSunk || IsGunSubmerged(index)) return false;
+            if (!CanFire(index)) return false;
             Transform gun = Rig.Guns[index];
             Vector3 direction = ShotDirection(gun, yawDegrees, pitchDegrees);
-            Vector3 origin = gun.position;
+            CannonAmmo ammo = loaded[index];
+            Vector3 origin = ammo == CannonAmmo.Round ? gun.position : Rig.GunMuzzles[index].position;
+            loaded[index] = CannonAmmo.None;
+            NavalAudio.Effect(NavalSound.Cannon, origin, this);
+            NavalAudio.Voice(gunner, SailorLine.Attack);
+            if (ammo == CannonAmmo.Grapple)
+            {
+                outgoingHook = GrappleTether.Launch(this, index, direction, gunner, feedback);
+                return true;
+            }
+            if (ammo == CannonAmmo.Grape)
+            {
+                FireGrape(origin, direction, gunner, feedback);
+                return true;
+            }
             GetShotLaunch(origin, direction, out var start, out var velocity);
-            loaded[index] = false;
             GameObject ball = GameObject.CreatePrimitive(PrimitiveType.Sphere);
             ball.name = "Round shot";
             ball.transform.position = start;
             ball.transform.localScale = Vector3.one * .32f;
             ball.GetComponent<Collider>().enabled = false;
             ball.GetComponent<MeshRenderer>().sharedMaterial = NavalWorld.ShotMaterial;
-            NavalAudio.Effect(NavalSound.Cannon, origin, this);
-            NavalAudio.Voice(gunner, SailorLine.Attack);
             ball.AddComponent<RoundShot>().Launch(this, velocity, gunner, origin, feedback);
             return true;
         }
@@ -240,6 +298,7 @@ namespace Galleon
 
         void SettleOnSinking()
         {
+            CancelIgnitions();
             NavalAudio.ShipSunk(this);
             RetireGrapple();
             Speed = driveSpeed = Rudder = requestedHelm = 0f;
@@ -288,7 +347,7 @@ namespace Galleon
                 descent = null;
             }
             Flooding.ResetForLaunch();
-            ReloadGrapple();
+            ResetSwivelReload();
             SailStep = 0;
             sailDisplay = 0f;
             System.Array.Clear(loaded, 0, loaded.Length);
@@ -309,7 +368,7 @@ namespace Galleon
         }
     }
 
-    internal enum CannonShotResult { EnemyShip, FriendlyShip, Miss }
+    internal enum CannonShotResult { EnemyShip, FriendlyShip, Miss, EnemyCrew, FriendlyCrew }
 
     // The gunner holds this shot's result only while reloading at the same post.
     internal sealed class CannonShotFeedback
@@ -383,7 +442,7 @@ namespace Galleon
             float distance = displacement.magnitude;
             if (distance > 0f)
             {
-                var hits = Physics.RaycastAll(start, displacement / distance, distance, ~0, QueryTriggerInteraction.Collide);
+                var hits = Physics.RaycastAll(start, displacement / distance, distance, GalleonRig.ProjectileMask, QueryTriggerInteraction.Collide);
                 System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
                 foreach (var hit in hits)
                 {
@@ -489,7 +548,7 @@ namespace Galleon
 
         internal static void DamageCrewAt(Vector3 impactPoint) => DamageCrewAt(impactPoint, null, null);
 
-        static bool ThirdPartyBoardingHit(NavalShip firingShip, NavalShip deck) =>
+        internal static bool ThirdPartyBoardingHit(NavalShip firingShip, NavalShip deck) =>
             deck && deck.IsBoarding && deck != firingShip && deck.BoardingOpponent != firingShip;
 
         static SailorLine DamageCrewAt(Vector3 impactPoint, CrewDamageTarget gunner, bool? firingPirate,

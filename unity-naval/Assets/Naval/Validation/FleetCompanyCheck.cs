@@ -5,7 +5,6 @@ using System.Linq;
 using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
-using UnityEngine.InputSystem.LowLevel;
 using Role = Galleon.CrewPlayer.Role;
 
 namespace Galleon
@@ -123,9 +122,16 @@ namespace Galleon
             var company = Ship.Company;
             var available = company.Mates.Where(m => m.Duty == CrewDuty.DamageControl && m.Health > 0).ToArray();
             Require(available.Length > 0, "full staffed battery has a damage-control reserve");
-            var gunner = company.Mates.Where(m => m.Duty == CrewDuty.Gunner && m.AtPost && m.Job == Role.Gun)
-                .OrderBy(m => available.Min(sailor => Vector3.Distance(sailor.transform.position, m.transform.position)))
-                .FirstOrDefault();
+            CrewMate gunner = null;
+            double deadline = Time.timeAsDouble + 40d;
+            while (!gunner && Time.timeAsDouble < deadline)
+            {
+                // Between shots the entire watch can be walking to a box.
+                gunner = company.Mates.Where(m => m.Duty == CrewDuty.Gunner && m.AtPost && m.Job == Role.Gun)
+                    .OrderBy(m => available.Min(sailor => Vector3.Distance(sailor.transform.position, m.transform.position)))
+                    .FirstOrDefault();
+                if (!gunner) yield return null;
+            }
             Require(gunner, "battery has a working gunner to relieve");
             int gun = gunner.JobIndex;
             int previous = company.ShotsFiredByGun(gun);
@@ -260,19 +266,6 @@ namespace Galleon
             Note("FIXTURE the navy remains at anchor 72m to starboard, outside grapple range, with its original heading and longitudinal offset.");
         }
 
-        int CompanyMannedGuns(int side)
-        {
-            var ship = Ship;
-            return ship.Company.Mates.Where(mate => mate.Job == Role.Gun && mate.AtPost && mate.Health > 0)
-                .Where(mate =>
-                {
-                    var gun = ship.Rig.Guns[mate.JobIndex];
-                    return Vector3.Dot(gun.forward, ship.transform.right) * side > .5f &&
-                        Vector3.Distance(mate.transform.position, gun.position) < 1.5f;
-                })
-                .Select(mate => mate.JobIndex).Distinct().Count();
-        }
-
         IEnumerator CompanyBroadside(int side, bool photograph)
         {
             ShipCompany company = Ship.Company;
@@ -283,7 +276,7 @@ namespace Galleon
             int previousHits = Ship.HitsLanded;
             var staffed = new HashSet<int>();
             bool liveShot = false;
-            for (int frame = 0; frame < 540; frame++)
+            for (int frame = 0; frame < 1500; frame++)
             {
                 yield return null;
                 foreach (var mate in company.Mates)
@@ -301,7 +294,7 @@ namespace Galleon
                 $"{battery} battery physically staffs {staffed.Count}/{guns.Length} guns, launches per gun={string.Join(",", fired)}, live round={liveShot}");
             if (photograph)
                 yield return Photograph((side > 0 ? "company-full-battery-" : "company-port-battery-") + type);
-            for (int frame = 0; frame < 130 && (Ship.HitsLanded <= previousHits ||
+            for (int frame = 0; frame < 800 && (Ship.HitsLanded <= previousHits ||
                      !guns.Any(gun => company.ShotsFiredByGun(gun) >= previous[gun] + 2)); frame++)
                 yield return null;
             Require(Ship.HitsLanded > previousHits && guns.Any(gun => company.ShotsFiredByGun(gun) >= previous[gun] + 2),
@@ -316,7 +309,7 @@ namespace Galleon
         {
             var company = Ship.Company;
             int[] readyPosts = Array.Empty<int>();
-            for (int frame = 0; frame < 60 && readyPosts.Length < 2; frame++)
+            for (int frame = 0; frame < 1200 && readyPosts.Length < 2; frame++)
             {
                 yield return null;
                 readyPosts = company.Mates.Where(m => m.Job == Role.Gun && m.AtPost && !Ship.IsLoaded(m.JobIndex) &&
@@ -432,9 +425,15 @@ namespace Galleon
                 }
             }
             int expected = Small ? 4 : 9;
-            for (int frame = 0; frame < 540 && CompanyMannedGuns(1) < expected; frame++)
+            var returned = new HashSet<int>();
+            for (int frame = 0; frame < 1500 && returned.Count < expected; frame++)
+            {
+                foreach (var mate in Ship.Company.Mates)
+                    if (mate.Job == Role.Gun && mate.AtPost && Ship.Definition.Data.guns[mate.JobIndex].forward.x > .5f)
+                        returned.Add(mate.JobIndex);
                 yield return null;
-            Require(CompanyMannedGuns(1) == expected &&
+            }
+            Require(returned.Count == expected &&
                 Vector3.Dot(target.position - Ship.transform.position, right) > 0f,
                 "crew returns to the full starboard battery at the original target before the remaining cases");
         }
@@ -453,17 +452,17 @@ namespace Galleon
             Require(Crew.IsAiming && !company.Mates.Any(m => m.Job == Role.Gun && m.JobIndex == gun),
                 "living captain can take a working cannon and its sailor yields the physical post");
             int aiShots = company.ShotsFiredByGun(gun);
-            for (int i = 0; i < CannonLoadFrames && !Ship.IsLoaded(gun); i++) yield return null;
-            Require(Ship.IsLoaded(gun), "captain can load the cannon at the station");
+            // The supply cycle has its own acceptance test. Prime this occupied
+            // cannon to isolate the player's takeover, live mouse sight and trigger.
+            Ship.Load(gun);
+            Require(Crew.IsAiming && Ship.IsLoaded(gun), "captain controls the primed cannon after taking the AI post");
             float yaw = Crew.GunYaw;
-            InputSystem.QueueStateEvent(mouse, new MouseState { delta = new Vector2(35f, -13f) });
-            yield return null;
+            yield return SwivelMouse(mouse, new Vector2(35f, -13f));
             Require(Mathf.Abs(Crew.GunYaw - yaw) > 1f, $"mouse moves the captain's gun sight to {Crew.GunYaw:F1} degrees");
-            InputSystem.QueueStateEvent(mouse, new MouseState().WithButton(MouseButton.Left, true));
-            yield return null;
+            yield return SwivelMouse(mouse, Vector2.zero, true);
+            yield return WaitForBroadsideDischarge(Ship, gun);
             bool fired = !Ship.IsLoaded(gun);
-            InputSystem.QueueStateEvent(mouse, new MouseState());
-            yield return null;
+            Crew.ReadDeviceInput = true;
             Require(fired && Crew.IsAiming && company.ShotsFiredByGun(gun) == aiShots,
                 "left mouse fires the occupied cannon through normal input while AI leaves the player's gun alone");
             yield return KeyTap(Key.E);
@@ -669,7 +668,7 @@ namespace Galleon
             float nextRudder = Mathf.Abs(vessel.Rudder);
             Require(onWatch.Job != Role.Helm && !company.Mates.Any(AtWheel) &&
                 (rudderAtRespawn <= .05f ? nextRudder <= .05f : nextRudder < rudderAtRespawn - .005f) &&
-                helmStatus.text == "你是船长 · 可接舵",
+                helmStatus.text == "船长 · 可接舵",
                 $"physical helm clears before the next motion step, rudder={rudderAtRespawn:F2}→{nextRudder:F2}; HUD offers the wheel to the captain");
             Require(company.CanSteer(captain) && !company.ActingCaptain && !company.CanSteer(onWatch),
                 "the respawned captain holds sole helm authority");
@@ -679,7 +678,7 @@ namespace Galleon
             yield return KeyTap(reef ? Key.S : Key.W);
             yield return HoldKeys(22, Key.A);
             Require(captain.IsAtHelm && vessel.SailStep == commandedSail && vessel.Rudder < -.27f &&
-                helmStatus.text == "你正在掌舵" && !company.Mates.Any(AtWheel),
+                helmStatus.text == "船长 · 正在掌舵" && !company.Mates.Any(AtWheel),
                 $"normal captain input controls canvas and left rudder again, sail={vessel.SailStep} rudder={vessel.Rudder:F2}");
             yield return HoldKeys(1);
         }

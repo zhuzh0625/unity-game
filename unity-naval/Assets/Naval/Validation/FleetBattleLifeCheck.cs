@@ -26,6 +26,51 @@ namespace Galleon
             game.ReturnToMenu();
             yield return null;
             Require(game.IsInMenu && !game.Crew, "fleet crew life returns to the selection menu");
+            yield return SloopFleetRespawns();
+        }
+
+        IEnumerator SloopFleetRespawns()
+        {
+            game.StartFleetBattle(1, false);
+            type = ShipType.Sloop;
+            Crew.ReadDeviceInput = false;
+            var sloops = game.Ships.Where(vessel => vessel.Definition.Type == ShipType.Sloop).ToArray();
+            var mates = sloops.SelectMany(vessel => vessel.Company.Mates).ToArray();
+            Vector3[] startingFeet;
+            using (new AcceptanceCompanyFixture(game.Ships.ToArray()))
+            {
+                Crew.TakeDamage(CrewHealth.Maximum);
+                foreach (var vessel in sloops) SinkBattleFixture(vessel);
+                Require(sloops.Length == 4 && mates.Length == 23 && Crew.IsDead &&
+                    sloops.All(vessel => vessel.Flooding.IsSunk) && mates.All(mate => mate.Health == 0),
+                    "both fleets' sloops sank with the player and 23 AI waiting to respawn");
+                yield return BattleWait(10.4f);
+                foreach (var vessel in sloops)
+                {
+                    var members = game.Scoreboard.Where(row => row.Ship == vessel).Select(row => row.Member).ToArray();
+                    Require(!vessel.Flooding.IsSunk && members.Length == 6 && members.All(member =>
+                        member.Health == CrewHealth.Maximum && member.transform.parent == vessel.transform &&
+                        OnSloopWeatherDeck(vessel, member.transform.localPosition)),
+                        $"{vessel.name}: all six sailors returned directly to their home weather deck");
+                    float nearest = float.PositiveInfinity;
+                    for (int i = 0; i < members.Length; i++)
+                    for (int j = 0; j < i; j++)
+                    {
+                        var delta = members[i].transform.localPosition - members[j].transform.localPosition;
+                        nearest = Mathf.Min(nearest, new Vector2(delta.x, delta.z).magnitude);
+                    }
+                    Require(nearest >= 2f * CrewPlayer.BodyRadius - .01f,
+                        $"{vessel.name}: closest two respawned sailors are {nearest:F2}m apart");
+                }
+                startingFeet = mates.Select(mate => mate.transform.localPosition).ToArray();
+            }
+            yield return BattleWait(2f);
+            foreach (var vessel in sloops)
+                Require(mates.Where((mate, i) => mate.AllegianceShip == vessel &&
+                    Vector3.Distance(mate.transform.localPosition, startingFeet[i]) > .35f).Any(),
+                    $"{vessel.name}: crew resume walking to their stations after respawn");
+            game.ReturnToMenu();
+            yield return null;
         }
 
         IEnumerator BattleSuicideAndCamera()

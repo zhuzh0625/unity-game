@@ -8,16 +8,17 @@ namespace Galleon
     internal sealed class GrappleTether : MonoBehaviour
     {
         internal NavalShip Source { get; private set; }
-        internal int SwivelIndex { get; private set; }
+        internal int GunIndex { get; private set; }
         internal CrewDamageTarget Operator { get; private set; }
         internal TrailRenderer FlightTrail { get; private set; }
-        internal Transform Muzzle => Source.Rig.SwivelGuns[SwivelIndex].Muzzle;
+        internal Transform Muzzle => Source.Rig.GunMuzzles[GunIndex];
         internal Vector3 Origin { get; private set; }
         internal bool Alongside { get; private set; }
         internal Vector3 HitPosition => target ? target.transform.TransformPoint(localHit) : transform.position;
         internal NavalShip Other(NavalShip ship) => ship == Source ? target : Source;
         NavalShip target;
         SailorScore operatorScore;
+        CannonShotFeedback feedback;
         Vector3 velocity, localHit, localNormal, tip;
         float flightTime, targetCourse, side;
         bool released;
@@ -29,18 +30,19 @@ namespace Galleon
         const float EyeOffset = .50f;
         static Mesh hookMesh;
 
-        internal static GrappleTether Launch(NavalShip source, int index, CrewDamageTarget gunner = null)
+        internal static GrappleTether Launch(NavalShip source, int index, Vector3 direction, CrewDamageTarget gunner, CannonShotFeedback feedback)
         {
             var obj = new GameObject("Grappling hook", typeof(MeshFilter), typeof(MeshRenderer));
             var link = obj.AddComponent<GrappleTether>();
             link.Source = source;
-            link.SwivelIndex = index;
+            link.GunIndex = index;
             link.Operator = gunner;
+            link.feedback = feedback;
             link.operatorScore = gunner ? gunner.Score : null;
             link.Origin = link.tip = link.Muzzle.position;
-            link.velocity = link.Muzzle.forward * FlightSpeed;
+            link.velocity = direction * FlightSpeed;
             obj.transform.SetParent(source.transform, false);
-            obj.transform.SetPositionAndRotation(link.Origin, Quaternion.LookRotation(-link.Muzzle.forward));
+            obj.transform.SetPositionAndRotation(link.Origin, Quaternion.LookRotation(-direction));
             if (!hookMesh) hookMesh = BuildHookMesh();
             obj.GetComponent<MeshFilter>().sharedMesh = hookMesh;
             obj.GetComponent<MeshRenderer>().sharedMaterial = NavalWorld.HookMaterial;
@@ -83,6 +85,7 @@ namespace Galleon
             FlightTrail.enabled = false;
             PoseAttached();
             DrawRope();
+            if (feedback != null) feedback.Result = CannonShotResult.EnemyShip;
             operatorScore?.AddPoints(100);
         }
 
@@ -106,7 +109,7 @@ namespace Galleon
                 float dt = Mathf.Min(remaining, FlightStep);
                 if (TraceSegment(Source, Origin, ref tip, ref velocity, dt, out var hit, out var struck, out bool ended))
                 {
-                    if (!Source.TryAttachGrapple(struck, SwivelIndex, hit.point, hit.normal)) Miss();
+                    if (!Source.TryAttachGrapple(struck, GunIndex, hit.point, hit.normal)) Miss();
                     return;
                 }
                 flightTime += dt;
@@ -191,6 +194,7 @@ namespace Galleon
         internal void Miss()
         {
             if (released || target) return;
+            if (feedback != null) feedback.Result = CannonShotResult.Miss;
             operatorScore?.AddPoints(-20);
             Release();
         }
@@ -240,12 +244,7 @@ namespace Galleon
         {
             if (released) return;
             released = true;
-            if (Source)
-            {
-                Source.ClearGrapple(this);
-                if (!Source.Company || Source.Company.PlayerSwivelIndex != SwivelIndex)
-                    Source.Rig.SwivelGuns[SwivelIndex].ResetAim();
-            }
+            if (Source) Source.ClearGrapple(this);
             if (target) target.ClearGrapple(this);
             if (target && Source)
             {

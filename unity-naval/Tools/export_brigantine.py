@@ -1,4 +1,4 @@
-"""Run Blender -b Medium_Brigantine_R08.blend --python-exit-code 1 -P Tools/export_brigantine.py -- <Unity project>."""
+"""Run Blender -b Medium_Brigantine_R08_WeatheringTrial_Ammo.blend --python-exit-code 1 -P Tools/export_brigantine.py -- <Unity project>."""
 from collections import Counter
 import json
 import sys
@@ -11,9 +11,9 @@ from mathutils import Vector
 
 sys.dont_write_bytecode = True
 source = Path(bpy.data.filepath)
-assert source.name == "Medium_Brigantine_R08.blend" and bpy.app.background
+assert source.name == "Medium_Brigantine_R08_WeatheringTrial_Ammo.blend" and bpy.app.background
 sys.path[:0] = [str(Path(__file__).parent), str(source.parents[1])]
-from fleet_mesh import ShipMesh, boarding_ladder, ladder_name, source_identity
+from fleet_mesh import ShipMesh, boarding_ladder, ladder_name, source_identity, export_ammo_boxes, cannon_muzzle
 from fleet_swivel import export_swivels
 from layout_r03 import SternLayout
 from model_hull import end_x, width
@@ -29,7 +29,7 @@ spec = design.s
 base = -min(row[3] for row in spec["stations"]) + .10  # underside of keel timber
 ship = ShipMesh((0, base, 0))
 objects = [o for o in scene.objects if o.type in {"MESH", "CURVE"} and o.name != "展示地面"
-           and not o.hide_render and not o.get("role", "").startswith("swivel_")]
+           and not o.hide_render and not o.get("role", "").startswith(("swivel_", "ammo_"))]
 origin = (0., 0., 0.)
 
 
@@ -97,7 +97,7 @@ def export_ship():
                    if n.type == "TEX_IMAGE" and n.image.colorspace_settings.name == "sRGB")
     (out / "HullLining.png").write_bytes(pigment.packed_file.data)
     hulls = {"gunport_shell", "underbody", "bulwark", "cabin_wall", "helm_cheek", "transom", "transom_lower"}
-    guns, flags = [], []
+    guns, muzzles, flags = [], [], []
     panes = Counter()
     for obj in objects:
         role = obj.get("role")
@@ -128,6 +128,8 @@ def export_ship():
             group = "Battery" + obj["deck"].title()
             if role == "station":
                 guns.append(gun_marker(obj))
+                side = obj["side"]
+                muzzles.append(mark(obj.name + "_Muzzle", cannon_muzzle(obj, side), (0, side, 0)))
         elif role in ("rigging", "rigging_blocks", "mast", "spars", "mast_foot"):
             group = "StandingRig"
         elif role in ("floor", "floor_back"):
@@ -152,7 +154,7 @@ def export_ship():
             assert {mesh.materials[p.material_index].name.split(" | ")[-1] for p in mesh.polygons} == inks
             evaluated.to_mesh_clear()
             ship.add_object(obj, group)
-    return guns
+    return guns, muzzles
 
 
 class Collision:
@@ -278,7 +280,10 @@ def leak_markers():
             assert abs(normal.y)>.80, (x, normal)
             dest.append(mark(name, point, normal))
             if dest is inside:
-                foot = (x, point.y - side*.85, spec["decks"]["lower"])
+                # In the three ammunition bays the carpenter works across the low box
+                # from its aisle side. The breach itself stays on the same planking.
+                reach = 1.33 if x in (5.6, 11.2, 16.8) else .85
+                foot = (x, point.y - side*reach, spec["decks"]["lower"])
                 stands.append(mark("Repair stand %02d" % index, foot, (0,side,0)))
     return inside, outside, stands
 
@@ -302,7 +307,7 @@ def breadth_table(max_height):
     return result
 
 
-guns = export_ship()
+guns, muzzles = export_ship()
 export_walkways()
 inside, outside, stands = leak_markers()
 max_height = base + spec["decks"]["helm_platform"]
@@ -316,9 +321,11 @@ data = dict(length=design.length, beam=spec["beam"], dryDraft=base+.24, dryHeigh
             sails=mark("右舷调帆索",(10.90,-3.18,3.12),(0,-1,0)),
             capstan=mark("艏斜桅系索处",(25.456,0,3.228)),
             pumps=[mark("舱底手压泵",(8.62,0,1.43))],
-            guns=guns, inside=inside, outside=outside, repairStands=stands,
+            guns=guns, gunMuzzles=muzzles,
+            inside=inside, outside=outside, repairStands=stands,
             wheelAxis=vector(direction((1,0,0))), pumpAxis=vector(direction((0,1,0))))
 data.update(source_identity(source))
+data["ammoBoxes"], data["ammoBoxStands"] = export_ammo_boxes(scene, ship, unity, out, 9)
 caps = {obj["side"]: obj for obj in objects if obj.get("role") == "bulwark_cap"}
 data["boardingLadders"] = [boarding_ladder(obj, caps[obj["side"]], lambda x, y: spec["decks"]["upper"], base)
                            for obj in objects if obj.get("role") == "boarding_ladder"]

@@ -33,22 +33,18 @@ namespace Galleon
             int lastLeak = Ship.Rig.LeakInside.Length - 1;
             Crew.ReadDeviceInput = false;
             int gun = ApproachWeatherGun();
-            yield return Frames(3);
-            yield return UseKey();
-            Require(Crew.IsAiming && !Ship.IsLoaded(gun) && Crew.Score.Points == 0,
-                "captain starts a real load at an empty gun with zero points");
-            yield return Frames(CannonLoadFrames);
-            Require(Ship.IsLoaded(gun) && Crew.Score.Points == 50, "captain loads an empty gun for 50 points");
-            yield return Frames(CannonLoadFrames);
-            Ship.Load(gun, Crew);
-            Ship.Load(-1, Crew);
-            Require(Crew.Score.Points == 50, "a loaded gun and an invalid gun never grant another load award");
+            Require(!Ship.IsLoaded(gun) && Crew.Score.Points == 0,
+                "captain starts the supply run with an empty gun and zero points");
+            yield return PreparePlayerGun(gun, CannonAmmo.Round);
+            Require(Ship.IsLoaded(gun) && Crew.Score.Points == 40, "powder and round each earn the captain 20 points");
+            Require(!Ship.TryLoad(gun, CannonAmmo.Round, Crew) && !Ship.TryLoad(-1, CannonAmmo.Powder, Crew) &&
+                Crew.Score.Points == 40, "a loaded gun and an invalid gun never grant another load award");
             Leave();
 
             yield return KeyTap(Key.F6);
             Require(water.ActiveLeaks == 2, "drill opens both authored breaches for the player's work");
             yield return CompanyScorePlayerRepair(0);
-            Require(!water.Repair(0, Crew) && Crew.Score.Points == 100,
+            Require(!water.Repair(0, Crew) && Crew.Score.Points == 90,
                 "repeating a completed repair does not award points");
 
             water.SendMessage("SetWater", water.DryHeight + .45f, SendMessageOptions.RequireReceiver);
@@ -57,16 +53,16 @@ namespace Galleon
             Require(Crew.StationName == "舱底泵" && water.ActiveLeaks == 1, "captain takes the pump with one breach open");
             float before = water.WaterHeight;
             yield return Frames(15);
-            Require(water.WaterHeight < before && Crew.Score.Points == 100,
+            Require(water.WaterHeight < before && Crew.Score.Points == 90,
                 "a fractional second of continuous drainage does not award a full second");
             yield return Frames(8);
-            Require(Crew.Score.Points == 110 && water.ActiveLeaks == 1, "captain earns 10 after one full second of pumping a leaking hull");
+            Require(Crew.Score.Points == 100 && water.ActiveLeaks == 1, "captain earns 10 after one full second of pumping a leaking hull");
 
             Crew.ReadDeviceInput = true;
             yield return KeyTap(Key.Escape);
             before = water.WaterHeight;
             for (int frame = 0; frame < 25; frame++) yield return null;
-            Require(Time.timeScale == 0f && Crew.Score.Points == 110 && water.WaterHeight == before,
+            Require(Time.timeScale == 0f && Crew.Score.Points == 100 && water.WaterHeight == before,
                 "pause freezes both water and the captain's pump points");
             yield return KeyTap(Key.Escape);
             Crew.ReadDeviceInput = false;
@@ -74,18 +70,18 @@ namespace Galleon
             water.SendMessage("SetWater", water.DryHeight + .02f, SendMessageOptions.RequireReceiver);
             Crew.Tick(default, 5f);
             water.Pump(5f, Crew);
-            Require(water.WaterHeight == water.DryHeight && water.ActiveLeaks == 1 && Crew.Score.Points == 110,
+            Require(water.WaterHeight == water.DryHeight && water.ActiveLeaks == 1 && Crew.Score.Points == 100,
                 "the end of a long frame counts only the brief removal of water and the empty pump earns nothing");
             Leave();
 
             yield return CompanyScorePlayerRepair(lastLeak);
-            Require(water.ActiveLeaks == 0 && Crew.Score.Points == 160, "second player repair closes the last breach for another 50 points");
+            Require(water.ActiveLeaks == 0 && Crew.Score.Points == 150, "second player repair closes the last breach for another 50 points");
             water.SendMessage("SetWater", water.DryHeight + .40f, SendMessageOptions.RequireReceiver);
             ApproachPump();
             yield return UseKey();
             Require(Crew.StationName == "舱底泵", "captain occupies the pump with residual water and no breaches");
             yield return Frames(65);
-            Require(water.WaterHeight == water.DryHeight && Crew.Score.Points == 160,
+            Require(water.WaterHeight == water.DryHeight && Crew.Score.Points == 150,
                 "captain drains residual water across multiple game seconds and earns no points");
             Crew.ReadDeviceInput = true;
         }
@@ -105,8 +101,7 @@ namespace Galleon
         {
             var company = Ship.Company;
             var water = Ship.Flooding;
-            // The company still staffs its standby battery beyond range. This keeps cannon impact
-            // awards out of the load, repair and pump measurements without replacing its AI orders.
+            // An opponent beyond range lets the company prepare its guns without impact awards.
             var target = game.Navy;
             Vector3 starboard = Quaternion.Euler(0f, Ship.Course, 0f) * Vector3.right;
             PlaceEngagementBoundaryTarget(Ship, target, new Vector2(starboard.x, starboard.z), NavalShip.MaxShotRange + 100f);
@@ -119,7 +114,7 @@ namespace Galleon
             var startingScores = company.Mates.ToDictionary(mate => mate, mate => mate.Score.Points);
             int captainPoints = Crew.Score.Points;
             CrewMate gunner = null;
-            for (int frame = 0; frame < 240 && !gunner; frame++)
+            for (int frame = 0; frame < 1200 && !gunner; frame++)
             {
                 yield return null;
                 minimumRange = Mathf.Min(minimumRange, Vector2.Distance(HullCentre(Ship), HullCentre(target)));
@@ -128,9 +123,9 @@ namespace Galleon
             }
             string duties = string.Join(", ", company.Mates.Select(mate =>
                 $"slot={mate.Slot} job={mate.Job} index={mate.JobIndex} atPost={mate.AtPost} points={mate.Score.Points}"));
-            Require(gunner && gunner.Score.Points == startingScores[gunner] + 50 &&
+            Require(gunner && gunner.Score.Points == startingScores[gunner] + 40 &&
                 Crew.Score.Points == captainPoints && company.ShotsFired == 0 && minimumRange > NavalShip.MaxShotRange + 50f,
-                $"AI loads an initially empty standby cannon for 50 personal points: gun={gunner?.JobIndex}, " +
+                $"AI loads an initially empty cannon for 40 personal points before combat: gun={gunner?.JobIndex}, " +
                 $"captain={captainPoints}→{Crew.Score.Points}, shots={company.ShotsFired}, minimum separation={minimumRange:F1} m, assignments {duties}");
 
             using (new AcceptanceCompanyFixture(Ship))

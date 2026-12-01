@@ -56,6 +56,7 @@ namespace Galleon
                 CrewPlayer.Role.Helm => rig.Helm,
                 CrewPlayer.Role.Pump => At(rig.Pumps, index),
                 CrewPlayer.Role.Gun => At(rig.Guns, index),
+                CrewPlayer.Role.Swivel when (uint)index < rig.SwivelGuns.Length => rig.SwivelGuns[index].Station,
                 CrewPlayer.Role.Leak => At(rig.LeakInside, index),
                 CrewPlayer.Role.Unhook => ship.Company.HookWork,
                 _ => null
@@ -74,6 +75,7 @@ namespace Galleon
             bool small = ship.Definition.Type == ShipType.Sloop;
             workClip = role switch
             {
+                CrewPlayer.Role.Swivel => "Idle",
                 CrewPlayer.Role.Helm => small ? "HelmSmall" : "HelmMedium",
                 CrewPlayer.Role.Leak or CrewPlayer.Role.Unhook => "Repair",
                 CrewPlayer.Role.Pump => small ? "PumpSmall" : "PumpMedium",
@@ -102,6 +104,8 @@ namespace Galleon
 
         void ReleaseWork()
         {
+            fetchingAmmo = false;
+            carriedAmmo = CannonAmmo.None;
             SetRepairAudio(false);
             if (Job == CrewPlayer.Role.Pump) ship.Rig.SetPumpStroke(JobIndex, 0f);
         }
@@ -212,6 +216,7 @@ namespace Galleon
                 FightBoarding(dt);
                 return;
             }
+            if (Job == CrewPlayer.Role.Gun && TickGunSupply(dt)) return;
             if (step < route.Count)
             {
                 SetRepairAudio(false);
@@ -229,14 +234,12 @@ namespace Galleon
             switch (Job.Value)
             {
                 case CrewPlayer.Role.Gun:
-                    if (ship.IsGunSubmerged(JobIndex)) { ClearJob(); return; }
-                    working = !ship.IsLoaded(JobIndex);
-                    if (working && (progress += dt) >= CrewPlayer.CannonLoadSeconds)
-                    {
-                        ship.Load(JobIndex, this);
-                        progress = 0f;
-                    }
-                    if (ship.IsLoaded(JobIndex)) ship.Company.FireReadyGun(this);
+                    ship.Company.FireReadyGun(this);
+                    working = false;
+                    break;
+                case CrewPlayer.Role.Swivel:
+                    ship.Company.FireReadySwivel(this);
+                    working = false;
                     break;
                 case CrewPlayer.Role.Leak:
                     if (!ship.Flooding.IsLeaking(JobIndex)) { ClearJob(); return; }
@@ -294,7 +297,8 @@ namespace Galleon
                 }
             }
             phase = Mathf.Repeat(phase + speed * dt / 1.6f, 1f);
-            sailor.Pose("Run", phase, dt);
+            if (carriedAmmo == CannonAmmo.None) sailor.Pose("Run", phase, dt);
+            else sailor.PoseCarry(carriedAmmo, true, phase, dt);
         }
     }
 }

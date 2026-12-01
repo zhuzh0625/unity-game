@@ -126,20 +126,8 @@ namespace Galleon
             var openSea = new Vector3(920f, 0f, -280f);
             player.PlaceAtSea(openSea, 0f);
             Physics.SyncTransforms();
-            int starboard = Array.FindIndex(player.Rig.SwivelGuns,
-                gun => Vector3.Dot(gun.RestForward, player.transform.right) > .7f);
-            Require(starboard >= 0, "the fleet sloop has a starboard swivel for the hook audio check");
-
-            float previousCapture = Time.captureDeltaTime;
-            try
-            {
-                // Advance only the initial reload so the real empty-sea shot does not add ten wall-clock seconds.
-                Time.captureDeltaTime = .25f;
-                yield return WaitFor(() => player.GrappleReady, "the production hook finished loading", 8f);
-            }
-            finally { Time.captureDeltaTime = previousCapture; }
-
-            Require(player.TryFireGrapple(starboard, player.Rig.SwivelGuns[starboard].RestForward, game.Crew) &&
+            int starboard = Array.FindIndex(player.Rig.Guns, gun => Vector3.Dot(gun.forward, player.transform.right) > .7f);
+            Require(starboard >= 0 && FleetCheck.LoadHook(player, starboard) && player.Fire(starboard, 0f, 0f, game.Crew) &&
                 player.GrappleInFlight && !Playing(HookImpact), "an actual open-sea launch starts without a hook impact");
             bool playedOnMiss = false;
             float timeout = Time.realtimeSinceStartup + 4f;
@@ -154,7 +142,7 @@ namespace Galleon
             enemy.PlaceAtSea(openSea + Vector3.right * 15f, 0f);
             Physics.SyncTransforms();
             var mark = enemy.Rig.LeakOutside[1];
-            Require(!player.TryAttachGrapple(enemy, starboard, mark.position + Vector3.right * 60f, mark.forward) &&
+            Require(FleetCheck.LaunchFixtureHook(player, starboard) && !player.TryAttachGrapple(enemy, starboard, mark.position + Vector3.right * 60f, mark.forward) &&
                 !Playing(HookImpact), "a rejected out-of-range contact did not play the impact");
 
             Require(player.TryAttachGrapple(enemy, starboard, mark.position, mark.forward) &&
@@ -183,7 +171,7 @@ namespace Galleon
             Require(player.TryDetachGrapple(), "detached the first real hook before testing the reverse direction");
 
             mark = player.Rig.LeakOutside[1];
-            Require(enemy.TryAttachGrapple(player, 0, mark.position, mark.forward) &&
+            Require(FleetCheck.LaunchFixtureHook(enemy, 0) && enemy.TryAttachGrapple(player, 0, mark.position, mark.forward) &&
                 player.BoardingOpponent == enemy && PlayingCount(HookImpact) == 1,
                 "an enemy hook caught the player's ship and played its impact once");
             Require(player.TryDetachGrapple(), "detached the incoming hook before testing other ships");
@@ -193,7 +181,7 @@ namespace Galleon
             otherEnemy.PlaceAtSea(openSea + Vector3.forward * 100f + Vector3.right * 15f, 0f);
             Physics.SyncTransforms();
             mark = otherEnemy.Rig.LeakOutside[1];
-            Require(ally.TryAttachGrapple(otherEnemy, 0, mark.position, mark.forward) && !Playing(HookImpact),
+            Require(FleetCheck.LaunchFixtureHook(ally, 0) && ally.TryAttachGrapple(otherEnemy, 0, mark.position, mark.forward) && !Playing(HookImpact),
                 "an actual hook between two other ships did not reach the player");
             Require(ally.TryDetachGrapple(), "detached the other ships before checking sinking");
         }

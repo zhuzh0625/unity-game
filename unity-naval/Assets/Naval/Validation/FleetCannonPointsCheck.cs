@@ -55,7 +55,11 @@ namespace Galleon
             Ship.transform.position = openSea + Vector3.up * 100f;
             Physics.SyncTransforms();
             before = SnapshotCannonPoints();
-            Ship.Load(0);
+            Require(Ship.TryLoad(0, CannonAmmo.Powder, Crew) && !Ship.TryLoad(0, CannonAmmo.Powder, Crew) &&
+                Ship.TryLoad(0, CannonAmmo.Round, Crew) && !Ship.TryLoad(0, CannonAmmo.Round, Crew),
+                "powder and round each complete once on the actual gun");
+            RequireCannonPoints(before, Crew, 40, null, "two completed insertions before the range miss");
+            before = SnapshotCannonPoints();
             Require(Ship.Fire(0, 0f, 6f, Crew), "player fired the loaded ship gun above clear water");
             var fired = FindFirstObjectByType<RoundShot>();
             Require(fired, "the loaded gun launched a live projectile");
