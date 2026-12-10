@@ -160,7 +160,8 @@ namespace Galleon
             Vector3 direction = toAim.normalized;
             NavalAudio.Effect(NavalSound.Pistol, muzzle, AllegianceShip);
             NavalAudio.Voice(this, SailorLine.Attack);
-            PistolSmoke.Emit(transform, muzzle, Vector3.Dot(direction, sight.direction) > 0f ? direction : sight.direction);
+            PistolSmoke.Emit(transform, sailor.PresentedPistolMuzzle,
+                Vector3.Dot(direction, sight.direction) > 0f ? direction : sight.direction);
 
             // A camera looking around cover cannot fire through it, even with the muzzle pressed against it.
             Vector3 chest = sailor.Foot + transform.up * 1.25f;

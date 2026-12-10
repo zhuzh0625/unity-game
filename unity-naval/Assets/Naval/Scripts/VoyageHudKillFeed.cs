@@ -125,12 +125,12 @@ namespace Galleon
 
         string CrewName(CrewDamageTarget member, bool friendly, bool teamKill = false)
         {
-            if (member == game.Crew) return "你";
-            if (member is CombatDummy) return member.name;
+            string name = game.CrewDisplayName(member);
+            if (member == game.Crew || member is CombatDummy) return name;
             string side = friendly ? "海盗" : "海军";
             if (teamKill && game.IsFleetBattle && member.AllegianceShip)
-                return side + member.AllegianceShip.FleetNumber + "号·" + member.name;
-            return side + member.name;
+                return side + member.AllegianceShip.FleetNumber + "号·" + name;
+            return side + name;
         }
 
         static void DrawKill(KillRow row, KillEntry entry)
@@ -143,7 +143,7 @@ namespace Galleon
             row.Victim.color = entry.VictimColor;
             row.Icon.enabled = !entry.ShipSunk && !suicide;
             float x = 11f;
-            float nameWidth = entry.TeamKill ? 162f : 125f;
+            float nameWidth = entry.TeamKill ? 220f : 180f;
             x += PlaceName(row.Attacker, x, nameWidth) + 12f;
             if (entry.ShipSunk || suicide)
             {

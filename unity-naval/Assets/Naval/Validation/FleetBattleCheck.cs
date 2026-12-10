@@ -38,6 +38,11 @@ namespace Galleon
                     Crew.IsAtHelm == helm && (Ship.Company.Captain == Crew) == helm,
                     $"role {(helm ? "helm" : "sailor")} has the correct initial station and authority");
                 CheckFleetBerthsAndCrews();
+                yield return new WaitForEndOfFrame();
+                CheckCrewEye(helm ? "3v3 captain at helm" : "3v3 crew on deck");
+                Require(Ship.Company.Mates.Any(mate => mate.GetComponentsInChildren<SkinnedMeshRenderer>()
+                    .Any(r => r.sharedMesh && r.sharedMesh.name == "Body" && SailorDrawable(r))),
+                    "other sailors aboard the selected ship remain drawable by the first-person camera");
                 if (slot == 0) yield return CheckFleetHelmPause();
                 if (slot == 2)
                 {
@@ -67,11 +72,13 @@ namespace Galleon
             Crew.ReadDeviceInput = true;
             yield return new WaitForEndOfFrame();
             CheckHelmSailHint(0);
+            yield return KeyTap(Key.E);
+            yield return TakeWheelFromSide();
             yield return KeyTap(Key.W);
-            yield return new WaitForEndOfFrame();
+            yield return new WaitForSeconds(1f);
             CheckHelmSailHint(1);
             yield return KeyTap(Key.W);
-            yield return new WaitForEndOfFrame();
+            yield return new WaitForSeconds(1f);
             CheckHelmSailHint(2);
             yield return Photograph("3v3-helm-hud");
             yield return CheckSimplePauseControls("3v3-esc-pause");
@@ -79,7 +86,7 @@ namespace Galleon
             CheckHelmSailHint(2);
             yield return KeyTap(Key.S);
             yield return KeyTap(Key.S);
-            yield return new WaitForEndOfFrame();
+            yield return new WaitForSeconds(1f);
             CheckHelmSailHint(0);
             Require(Ship.Anchored, "3v3 helm moves through both sail steps and stops on the second S");
             Crew.ReadDeviceInput = false;

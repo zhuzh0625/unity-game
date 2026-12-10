@@ -48,7 +48,7 @@ namespace Galleon
                 "repeating a completed repair does not award points");
 
             water.SendMessage("SetWater", water.DryHeight + .45f, SendMessageOptions.RequireReceiver);
-            ApproachPump();
+            yield return ApproachPump();
             yield return UseKey();
             Require(Crew.StationName == "舱底泵" && water.ActiveLeaks == 1, "captain takes the pump with one breach open");
             float before = water.WaterHeight;
@@ -77,7 +77,7 @@ namespace Galleon
             yield return CompanyScorePlayerRepair(lastLeak);
             Require(water.ActiveLeaks == 0 && Crew.Score.Points == 150, "second player repair closes the last breach for another 50 points");
             water.SendMessage("SetWater", water.DryHeight + .40f, SendMessageOptions.RequireReceiver);
-            ApproachPump();
+            yield return ApproachPump();
             yield return UseKey();
             Require(Crew.StationName == "舱底泵", "captain occupies the pump with residual water and no breaches");
             yield return Frames(65);

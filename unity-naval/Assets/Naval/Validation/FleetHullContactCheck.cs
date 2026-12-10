@@ -39,10 +39,11 @@ namespace Galleon
                     Require(CrewStationFit.TryGetPose(Ship, CrewPlayer.Role.Helm, -1, Ship.Rig.Helm,
                         Crew.transform.position, out var foot, out _), "existing helm stance fits the player captain");
                     Fixture(Ship.transform.InverseTransformPoint(foot));
+                    yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Helm);
                     Enter("舵轮");
                     Require(Ship.Anchored && Ship.SailStep == 0, "helm starts with anchor down and sail furled");
                     Tick(new CrewCommand { SailChange = 1 });
-                    Require(!Ship.Anchored && Ship.SailStep == 1, "helm weighs anchor at half sail before the contact cases");
+                    yield return WaitForAppliedSail(Ship, 1, "helm weighs anchor at half sail before the contact cases");
 
                     var probe = new ModelHullProbe(Ship, navy);
                     yield return MovingBows(probe, state);
@@ -63,24 +64,35 @@ namespace Galleon
             yield return CheckIslandCollisions();
         }
 
-        void PlaceContactCase(ModelHullProbe probe, string name, Vector3 playerPosition, float playerCourse,
+        IEnumerator PlaceContactCase(ModelHullProbe probe, string name, Vector3 playerPosition, float playerCourse,
             Vector3 navyPosition, float navyCourse, bool navyUnderway)
         {
+            var navy = game.Navy;
             Ship.SetSailStep(0);
-            game.Navy.SetSailStep(navyUnderway ? 2 : 0);
+            navy.SetSailStep(0);
             Ship.PlaceAtSea(playerPosition, playerCourse);
-            game.Navy.PlaceAtSea(navyPosition, navyCourse);
+            navy.PlaceAtSea(navyPosition, navyCourse);
             Note($"FIXTURE {name} player={playerPosition:F2}/{playerCourse:F0} navy={navyPosition:F2}/{navyCourse:F0} " +
-                $"navy anchor down={game.Navy.Anchored}; this is the only placement in this case");
+                $"navy preset when the player sets off={(navyUnderway ? 2 : 0)}; this is the only placement in this case");
             probe.Reset();
             float gap = probe.Sample();
-            Require(gap > .4f && Ship.Anchored && Ship.SailStep == 0 && Ship.Speed < .01f &&
-                game.Navy.Anchored == !navyUnderway && game.Navy.SailStep == (navyUnderway ? 2 : 0) && game.Navy.Speed < .01f,
+            Require(gap > .4f && Ship.Anchored && Ship.Speed < .01f && navy.Anchored && navy.Speed < .01f,
                 $"{name} starts stopped with visibly separate hulls, projected gap={gap:F3} m");
             Tick(new CrewCommand { SailChange = 1 });
-            Require(!Ship.Anchored && Ship.SailStep == 1, $"{name} weighs player anchor and sets half sail at the helm");
+            // Keep the two scheduled applications on distinct motion frames.
+            yield return Frames(2);
             Tick(new CrewCommand { SailChange = 1 });
-            Require(!Ship.Anchored && Ship.SailStep == 2, $"{name} begins under full player sail");
+            yield return WaitForAppliedSail(Ship, 1, $"{name} weighs player anchor and sets half sail at the helm");
+            yield return WaitForAppliedSail(Ship, 2, $"{name} begins under full player sail");
+            if (navyUnderway) navy.SetSailStep(2);
+        }
+
+        IEnumerator WaitForAppliedSail(NavalShip vessel, int step, string action)
+        {
+            double deadline = Time.timeAsDouble + NavalShip.SailOrderDelay + Step * 2;
+            while (vessel.SailStep != step && Time.timeAsDouble < deadline) yield return null;
+            Require(vessel.SailStep == step && vessel.Anchored == (step == 0),
+                $"{action}; applied sail={vessel.SailStep}, ordered sail={vessel.OrderedSailStep}");
         }
 
         float MeasureContactFrame(ModelHullProbe probe, UndamagedFleet state, string name)
@@ -107,7 +119,7 @@ namespace Galleon
         {
             const string name = "moving bow-to-bow";
             float startZ = probe.PlayerReach(0f, Vector2.up) + probe.NavyReach(180f, Vector2.down) + 9f;
-            PlaceContactCase(probe, name, Vector3.zero, 0f, new Vector3(0f, 0f, startZ), 180f, true);
+            yield return PlaceContactCase(probe, name, Vector3.zero, 0f, new Vector3(0f, 0f, startZ), 180f, true);
             float nearTime = 0f;
             for (int frame = 0; frame < 280 && nearTime < 1f; frame++)
             {
@@ -128,7 +140,7 @@ namespace Galleon
         {
             const string name = "bow pressing anchored broadside";
             float startZ = -(probe.PlayerReach(0f, Vector2.up) + probe.NavyReach(90f, Vector2.down) + 5f);
-            PlaceContactCase(probe, name, new Vector3(0f, 0f, startZ), 0f, Vector3.zero, 90f, false);
+            yield return PlaceContactCase(probe, name, new Vector3(0f, 0f, startZ), 0f, Vector3.zero, 90f, false);
             float held = 0f, startHoldZ = 0f, maxPush = 0f, anchorTravel = 0f, anchorTurn = 0f;
             for (int frame = 0; frame < 340 && held < 6f; frame++)
             {
@@ -151,9 +163,9 @@ namespace Galleon
                 probe.Evidence);
             VerifyPlankingPoses(probe, name);
             Tick(new CrewCommand { SailChange = -1 });
-            Require(!Ship.Anchored && Ship.SailStep == 1, "helm reefs to half sail after holding contact");
+            yield return WaitForAppliedSail(Ship, 1, "helm reefs to half sail after holding contact");
             Tick(new CrewCommand { SailChange = -1 });
-            Require(Ship.Anchored && Ship.SailStep == 0, "helm furls sail and drops player anchor after holding contact");
+            yield return WaitForAppliedSail(Ship, 0, "helm furls sail and drops player anchor after holding contact");
         }
 
         IEnumerator AlongsideGlance(ModelHullProbe probe, UndamagedFleet state)
@@ -161,7 +173,7 @@ namespace Galleon
             const string name = "oblique glance and separation";
             const float heading = 12f;
             float startX = -(probe.PlayerReach(heading, Vector2.right) + probe.NavyReach(0f, Vector2.left) + .7f);
-            PlaceContactCase(probe, name, new Vector3(startX, 0f, -10.4f), heading, Vector3.zero, 0f, false);
+            yield return PlaceContactCase(probe, name, new Vector3(startX, 0f, -10.4f), heading, Vector3.zero, 0f, false);
             float? firstNearZ = null;
             float alongside = 0f, gap = 0f;
             for (int frame = 0; frame < 600; frame++)
@@ -187,7 +199,7 @@ namespace Galleon
         {
             const string name = "turn-away stern sweep";
             float startX = -(probe.PlayerReach(0f, Vector2.right) + probe.NavyReach(0f, Vector2.left) + .9f);
-            PlaceContactCase(probe, name, new Vector3(startX, 0f, 0f), 0f, new Vector3(0f, 0f, -6f), 0f, false);
+            yield return PlaceContactCase(probe, name, new Vector3(startX, 0f, 0f), 0f, new Vector3(0f, 0f, -6f), 0f, false);
             float closestSternGap = float.PositiveInfinity, sweptAngle = 0f;
             for (int frame = 0; frame < 170; frame++)
             {

@@ -335,6 +335,9 @@ namespace Galleon
 
         void AdvanceControls(float dt)
         {
+            double now = Time.timeAsDouble;
+            while (sailOrders.Count > 0 && sailOrders.Peek().due <= now)
+                SailStep = sailOrders.Dequeue().step;
             Rudder = Mathf.MoveTowards(Rudder, requestedHelm, (Mathf.Abs(requestedHelm) > .01f ? 1.3f : .48f) * dt);
             float wind = Mathf.Lerp(.48f, 1f, .5f + .5f * Vector2.Dot(Heading(), new Vector2(.60f, .80f)));
             float target = SailStep * 2.9f * wind;

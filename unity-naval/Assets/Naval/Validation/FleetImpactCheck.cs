@@ -11,11 +11,7 @@ namespace Galleon
             var stand = Ship.Definition.Data.repairStands[index];
             Fixture(stand.position);
             yield return Frames(3);
-            Vector3 current = Ship.transform.InverseTransformDirection(game.MainCamera.transform.forward);
-            float heading = Mathf.Atan2(current.x, current.z) * Mathf.Rad2Deg;
-            float wanted = Mathf.Atan2(stand.forward.x, stand.forward.z) * Mathf.Rad2Deg;
-            float pitch = -Mathf.Asin(Mathf.Clamp(current.y, -1, 1)) * Mathf.Rad2Deg;
-            Tick(new CrewCommand { Look = new Vector2(Mathf.DeltaAngle(heading, wanted) / .115f, (pitch - 28) / .10f) });
+            HoldRouteCheck.LookAt(game, Ship.Rig.LeakInside[index].position);
             yield return Frames(4);
             Require(Crew.Prompt.Contains("破口"), $"visible repair prompt at measured stand {index}: {Crew.Prompt}");
         }

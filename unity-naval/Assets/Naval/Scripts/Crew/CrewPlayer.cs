@@ -16,6 +16,7 @@ namespace Galleon
             public int index;
             public Transform target;
             public string title;
+            public CannonAmmo supply;
         }
 
         public string Prompt { get; private set; } = "";
@@ -59,6 +60,7 @@ namespace Galleon
 
         private const int WorldMask = Physics.DefaultRaycastLayers;
         internal const float BodyHeight = 1.56f, BodyRadius = .215f, SkinWidth = .018f;
+        private const float EyeHeight = 1.48f, SwimEyeHeight = .32f;
         private const float InteractionRange = 1.5f;
         private readonly List<Post> stations = new List<Post>();
         private NavalShip ship, homeShip;
@@ -70,7 +72,8 @@ namespace Galleon
         private bool occupied, voyageEnded;
         private Vector3 stationFoot, stationFacing;
         private bool hasStance;
-        private float yaw, pitch = 11f, desiredDistance = 3.45f, cameraDistance;
+        private float yaw, pitch;
+        private float deathOrbitDistance, deathCameraDistance;
         private float gunYaw, gunPitch, verticalSpeed, stride, workPhase;
         private float safeFloor;
         private bool didWork;
@@ -172,9 +175,9 @@ namespace Galleon
             releasedLadder = null;
             airDirection = Vector3.zero;
             yaw = heading;
+            pitch = 3f;
             sailor.Face(yaw, true, 0f);
             verticalSpeed = stride = workPhase = 0f;
-            cameraDistance = 0f;
             Prompt = "";
             sailor.Place(Vector3.zero, 1f);
             sailor.Pose("Idle", 0f, 1f);
@@ -223,8 +226,9 @@ namespace Galleon
             if (!IsAiming && !IsSwivelAiming)
             {
                 yaw = Mathf.Repeat(yaw + command.Look.x * 0.115f, 360f);
-                pitch = Mathf.Clamp(pitch - command.Look.y * 0.10f, -26f, 62f);
-                desiredDistance = Mathf.Clamp(desiredDistance - command.Zoom * 0.35f, 1.35f, 5.2f);
+                pitch = Mathf.Clamp(pitch - command.Look.y * 0.10f, IsDead ? 3f : -80f, IsDead ? 62f : 80f);
+                if (IsDead)
+                    deathOrbitDistance = Mathf.Clamp(deathOrbitDistance - command.Zoom * 0.35f, 1.35f, 5.2f);
             }
 
             if (UpdateLife()) return;
@@ -288,13 +292,21 @@ namespace Galleon
             {
                 Prompt = "";
             }
-            else if (Nearest(out Post post))
+            else if (TryGetInteractionTarget(out Post post))
             {
                 Prompt = ApproachPrompt(post);
                 if (deckLadder != null) Prompt += "    S  下梯";
-                if (command.UsePressed && CanTakePost(post) &&
-                    (post.role == Role.AmmoChest || !ship.Company || ship.Company.TryTakePlayerPost(this, post.role, post.index)))
-                    EnterPost(post, deltaTime, elapsedSeconds);
+                if (command.UsePressed && CanTakePost(post))
+                {
+                    if (post.role == Role.AmmoChest)
+                    {
+                        TakeSupply(post.supply);
+                        AnimateSailor(walked, deltaTime);
+                        return;
+                    }
+                    if (!ship.Company || ship.Company.TryTakePlayerPost(this, post.role, post.index))
+                        EnterPost(post, deltaTime, elapsedSeconds);
+                }
             }
             else Prompt = deckLadder != null ? "S  下梯" : "";
             if (!occupied && !IsJumping && ship.BoardingAlongside && ship.Company.TryBoardingPassage(out var rail) &&
@@ -323,9 +335,12 @@ namespace Galleon
                     continue;
                 if (occupied) Leave();
                 if (ship.Company && !ship.Company.TryTakePlayerPost(this, Role.Helm, -1)) return false;
-                var heading = ship.transform.InverseTransformDirection(forward);
-                var localFoot = ship.transform.InverseTransformPoint(foot);
-                StandOnDeck(localFoot + Vector3.up * SkinWidth, Mathf.Atan2(heading.x, heading.z) * Mathf.Rad2Deg);
+                if (!InReach(post, InteractionRange, out _))
+                {
+                    var heading = ship.transform.InverseTransformDirection(forward);
+                    var localFoot = ship.transform.InverseTransformPoint(foot);
+                    StandOnDeck(localFoot + Vector3.up * SkinWidth, Mathf.Atan2(heading.x, heading.z) * Mathf.Rad2Deg);
+                }
                 EnterPost(post, 1f, 0f);
                 AnimateSailor(0f, 1f);
                 UpdateCamera(1f);
@@ -337,7 +352,7 @@ namespace Galleon
         void EnterPost(Post post, float dt, float elapsed)
         {
             if (post.role == Role.Gun && reservedGun != post.index) reservedGun = -1;
-            if (post.role != Role.Gun && post.role != Role.AmmoChest) ClearAmmunition();
+            if (post.role != Role.Gun) ClearAmmunition();
             SetWeapon(CrewWeapon.None);
             active = post;
             occupied = true;
@@ -350,7 +365,8 @@ namespace Galleon
                 out var foot, out var forward);
             if (hasStance)
             {
-                stationFoot = transform.InverseTransformPoint(foot);
+                // The first-person eye and hurtbox share the sailor's feet. Keep both where the helm was taken.
+                stationFoot = transform.InverseTransformPoint(post.role == Role.Helm ? sailor.Foot : foot);
                 stationFacing = ship.transform.InverseTransformDirection(forward);
             }
             FacePost(dt);
@@ -372,11 +388,6 @@ namespace Galleon
                 return;
             }
 
-            if (active.role == Role.AmmoChest && CarriedAmmo != CannonAmmo.None)
-            {
-                sailor.PoseCarry(CarriedAmmo, false, 0f, dt);
-                return;
-            }
             bool small = ship.Definition.Type == ShipType.Sloop;
             string clip = active.role switch
             {
@@ -408,7 +419,7 @@ namespace Galleon
             if (post.role == Role.Helm) return MaySteer ? "E  掌舵" : "舵轮仅限本船船长";
             if (post.role == Role.Pump) return NeedsPumping ? "E  使用舱底泵排水" : "舱底泵  舱水已排干";
             if (post.role == Role.Leak) return "E  修补船壳破口";
-            if (post.role == Role.AmmoChest) return "E  从弹药箱取物";
+            if (post.role == Role.AmmoChest) return "E  拿取" + AmmoName(post.supply);
             if (post.role == Role.Swivel) return "E  瞄准" + post.title;
             if (post.role == Role.Gun)
             {
@@ -473,72 +484,50 @@ namespace Galleon
                 WorldMask, QueryTriggerInteraction.Ignore);
         }
 
-        private bool Nearest(out Post result)
+        private bool TryGetInteractionTarget(out Post result)
         {
             result = default;
+            Vector3 eye = EyePosition;
+            Vector3 forward = LookRotation * Vector3.forward;
+            const float minAlignment = .7660444f; // 40 degrees from the center of the view.
+            float Alignment(Vector3 point) => Vector3.Dot(forward, (point - eye).normalized);
+            float bestAlignment = minAlignment;
+            float bestDistance = float.PositiveInfinity;
             if (ship.IsBoarding && ship.Company && ship.Company.HookWork)
             {
                 var hook = new Post { role = Role.Unhook, index = -1, target = ship.Company.HookWork, title = "钩爪" };
-                if (InReach(hook, InteractionRange, out _)) { result = hook; return true; }
+                float alignment = Alignment(hook.target.position);
+                if (alignment >= minAlignment && InReach(hook, InteractionRange, out float distance))
+                {
+                    result = hook;
+                    bestAlignment = alignment;
+                    bestDistance = distance;
+                }
             }
-            float best = float.PositiveInfinity;
-            Post swivel = default;
-            float swivelDistance = float.PositiveInfinity;
-            Post chest = default;
-            float chestDistance = float.PositiveInfinity;
-            foreach (Post p in stations)
+
+            foreach (var post in stations)
             {
-                if (!IsAvailable(p) || !InReach(p, InteractionRange, out float distance)) continue;
-                if (p.role == Role.AmmoChest)
+                if (!IsAvailable(post) || !InReach(post, InteractionRange, out float distance)) continue;
+                if (post.role == Role.AmmoChest)
                 {
-                    if (distance < chestDistance) { chest = p; chestDistance = distance; }
-                    continue;
+                    if (!TryAimSupply(post.index, out var supply)) continue;
+                    result = post;
+                    result.supply = supply;
+                    return true;
                 }
-                if (p.role == Role.Leak && !CanSeePatch(p.target.position)) continue;
-                if (p.role == Role.Swivel)
-                {
-                    if (distance < swivelDistance)
-                    {
-                        swivelDistance = distance;
-                        swivel = p;
-                    }
-                    continue;
-                }
-                if (distance >= best) continue;
-                best = distance;
-                result = p;
+                Vector3 point = post.role == Role.Swivel ? ship.Rig.SwivelGuns[post.index].Barrel.position : post.target.position;
+                float alignment = Alignment(point);
+                if (alignment < bestAlignment || (alignment == bestAlignment && distance >= bestDistance)) continue;
+                if (post.role == Role.Leak && !CanSeePatch(eye, point)) continue;
+                bestAlignment = alignment;
+                bestDistance = distance;
+                result = post;
             }
-            // A sailor facing a reachable breach must still be able to repair it beside a swivel.
-            if (swivel.target && result.role != Role.Leak)
-            {
-                // Only adjacent guns compete for the player's gaze. Other jobs keep their reach ordering.
-                if (result.role == Role.Gun)
-                {
-                    Vector3 eye = transform.position + ship.transform.up * 1.34f;
-                    Vector3 look = transform.rotation * Quaternion.Euler(pitch, yaw, 0f) * Vector3.forward;
-                    best -= .4f * Vector3.Dot(look, (result.target.position - eye).normalized);
-                    swivelDistance -= .4f * Vector3.Dot(look, (swivel.target.position - eye).normalized);
-                }
-                if (swivelDistance < best)
-                {
-                    result = swivel;
-                    best = swivelDistance;
-                }
-            }
-            if (chest.target && result.role != Role.Leak && chestDistance < best)
-            {
-                result = chest;
-                return true;
-            }
-            return !float.IsInfinity(best);
+            return result.target;
         }
 
-        private bool CanSeePatch(Vector3 surface)
+        private static bool CanSeePatch(Vector3 start, Vector3 surface)
         {
-            Vector3 screen = view.WorldToViewportPoint(surface);
-            if (screen.z <= view.nearClipPlane || screen.x < .03f || screen.x > .97f || screen.y < .03f || screen.y > .97f)
-                return false;
-            Vector3 start = view.transform.position;
             Vector3 delta = surface - start;
             return delta.magnitude < .12f || !Physics.Raycast(start, delta.normalized, delta.magnitude - .12f,
                 WorldMask, QueryTriggerInteraction.Ignore);
@@ -615,9 +604,6 @@ namespace Galleon
             string action;
             switch (active.role)
             {
-                case Role.AmmoChest:
-                    TakeSupply(command.SupplyKey);
-                    return;
                 case Role.Swivel:
                     OperateSwivel(command);
                     return;
@@ -625,7 +611,12 @@ namespace Galleon
                     ship.SetHelm(command.Move.x);
                     if (command.SailChange != 0) ship.ChangeSail(command.SailChange);
                     didWork = Mathf.Abs(command.Move.x) > .05f || command.SailChange != 0;
-                    action = "A/D 转舵   W 加速   S 减速（停船）";
+                    action = ship.OrderedSailStep switch
+                    {
+                        0 => "A/D 转舵   W 加速",
+                        1 => "A/D 转舵   W 加速   S 减速（停船）",
+                        _ => "A/D 转舵   S 减速"
+                    };
                     break;
                 case Role.Gun:
                     OperateBroadside(command, dt, elapsedSeconds);
@@ -707,11 +698,7 @@ namespace Galleon
             if (active.role == Role.Helm) ship.SetHelm(0f);
             if (active.role == Role.Pump) ship.Rig.SetPumpStroke(active.index, 0f);
             if (IsSwivelAiming)
-            {
                 ship.Rig.SwivelGuns[active.index].ResetAim();
-                sailor.SetVisible(true);
-            }
-            if (IsAiming || IsSwivelAiming) cameraDistance = 0f;
             occupied = false;
             hasStance = false;
             didWork = false;
@@ -724,51 +711,9 @@ namespace Galleon
             if (view && CanContinueVoyage) UpdateCamera(Time.unscaledDeltaTime);
         }
 
-        static readonly float[] CabinViewOffsets = { 0f, 25f, -25f, 50f, -50f, 80f, -80f, 120f, -120f, 180f };
-        Vector3 CabinCameraArm => new(.08f, 0f, -Mathf.Min(desiredDistance, 2.35f));
-
-        internal void ResetRespawnView()
-        {
-            Vector3 foot = transform.localPosition;
-            bool sloop = ship.Definition.Type == ShipType.Sloop;
-            // The sloop's stair rises forward. From its forward bay the sailor
-            // first walks aft down either side to reach the bottom of the flight.
-            Vector3 landing = sloop
-                ? new Vector3(foot.x < 0f ? -.90f : .90f, foot.y, 7.18f)
-                : new Vector3(0f, foot.y, 12.65f);
-            Vector3 heading = landing - foot;
-            yaw = Mathf.Atan2(heading.x, heading.z) * Mathf.Rad2Deg;
-            pitch = sloop ? 3f : 8f;
-            if (sloop) yaw = CabinArrivalYaw(yaw);
-            sailor.Face(yaw, true, 0f);
-            cameraDistance = 0f;
-            UpdateCamera(1f);
-        }
-
-        float CabinArrivalYaw(float preferred)
-        {
-            Vector3 pivot = sailor.Foot + transform.up * 1.10f;
-            float bestYaw = preferred, bestClearance = 0f;
-            foreach (float angle in CabinViewOffsets)
-            {
-                float candidate = preferred + angle;
-                Quaternion rotation = transform.rotation * Quaternion.Euler(pitch, candidate, 0f);
-                float distance = ClearCameraArm(pivot, rotation * CabinCameraArm, out _);
-                if (distance >= 1.05f) return candidate;
-                if (distance <= bestClearance) continue;
-                bestClearance = distance;
-                bestYaw = candidate;
-            }
-            return bestYaw;
-        }
-
-        private bool InSloopCabin()
-        {
-            if (IsDead || IsSwimming || IsClimbing || ship.Definition.Type != ShipType.Sloop) return false;
-            Vector3 foot = transform.localPosition;
-            return foot.y < ship.Definition.Data.mainDeck - .20f && Mathf.Abs(foot.x) < 1.44f
-                && foot.z > 6.32f && foot.z < 10.78f;
-        }
+        // Anchor to the fitted stance at a workstation and stay inside the movement capsule on deck.
+        Vector3 EyePosition => sailor.Foot + transform.up * (IsSwimming ? SwimEyeHeight : EyeHeight);
+        Quaternion LookRotation => transform.rotation * Quaternion.Euler(pitch, yaw, 0f);
 
         private void UpdateCamera(float dt)
         {
@@ -794,23 +739,22 @@ namespace Galleon
                 return;
             }
 
-            bool cabin = InSloopCabin();
-            float orbitPitch = IsDead || IsSwimming ? Mathf.Max(3f, pitch) : pitch;
-            Quaternion rotation = transform.rotation * Quaternion.Euler(orbitPitch, yaw, 0f);
-            Vector3 pivot = sailor.Foot + up * (IsDead ? .32f : IsSwimming ? .36f : cabin ? 1.10f : 1.34f);
-            Vector3 arm = cabin ? CabinCameraArm : new Vector3(.16f, .06f, -desiredDistance);
-            if (IsPistolAiming)
-                arm = new Vector3(cabin ? .28f : .57f, .06f, -Mathf.Min(desiredDistance, cabin ? 1.8f : 2.7f));
-            float length = ClearCameraArm(pivot, rotation * arm, out var direction);
-            // This cabin has solid downward-facing ceiling geometry. The sphere cast
-            // sees it directly; the allowance for one-sided decks would clip the view early.
-            if (!cabin) length = ClipAgainstDeckUndersides(pivot, direction, length, up);
-            if (cameraDistance <= 0f || length < cameraDistance) cameraDistance = length;
-            else cameraDistance = Mathf.Lerp(cameraDistance, length, 1f - Mathf.Exp(-7f * dt));
-            float field = cabin ? Mathf.Lerp(84f, 72f, Mathf.InverseLerp(.65f, 1.75f, cameraDistance)) : 63f;
-            view.fieldOfView = Mathf.Lerp(view.fieldOfView, field, 1f - Mathf.Exp(-9f * dt));
-            view.transform.SetPositionAndRotation(pivot + direction * cameraDistance, rotation);
-            sailor.SetVisible(IsDead || cameraDistance > .48f);
+            if (IsDead)
+            {
+                Vector3 pivot = sailor.Foot + up * .32f;
+                Vector3 offset = LookRotation * new Vector3(.16f, .06f, -deathOrbitDistance);
+                float length = ClearCameraArm(pivot, offset, out var direction);
+                length = ClipAgainstDeckUndersides(pivot, direction, length, up);
+                deathCameraDistance = deathCameraDistance <= 0f || length < deathCameraDistance ? length
+                    : Mathf.Lerp(deathCameraDistance, length, 1f - Mathf.Exp(-7f * dt));
+                view.fieldOfView = 63f;
+                view.transform.SetPositionAndRotation(pivot + direction * deathCameraDistance, LookRotation);
+                return;
+            }
+
+            view.fieldOfView = IsPistolAiming ? 62f : 74f;
+            view.transform.SetPositionAndRotation(EyePosition, LookRotation);
+            sailor.ShowFirstPerson(view);
         }
 
         static float ClearCameraArm(Vector3 pivot, Vector3 offset, out Vector3 direction)

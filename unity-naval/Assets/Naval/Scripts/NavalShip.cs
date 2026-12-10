@@ -18,6 +18,7 @@ namespace Galleon
         internal const float ShotDrop = 12f;
         internal const float ShotSpawnOffset = 1.4f;
         internal const double BroadsideFireDelay = .5d;
+        internal const double SailOrderDelay = 1d;
 
         public ShipDefinition Definition { get; private set; }
 
@@ -25,6 +26,7 @@ namespace Galleon
         public ShipCompany Company { get; internal set; }
         public HullFlooding Flooding { get; private set; }
         public int SailStep { get; private set; }
+        internal int OrderedSailStep { get; private set; }
         public bool Anchored => SailStep == 0;
         public float Speed { get; private set; }
         internal Vector3 ShotCarryVelocity => transform.forward * Speed;
@@ -73,6 +75,7 @@ namespace Galleon
         Coroutine[] ignitions;
         Vector2 centre; // World X/Z of the amidships pivot.
         float requestedHelm;
+        readonly Queue<(double due, int step)> sailOrders = new();
         float sailDisplay;
         float wavePhase;
 
@@ -103,12 +106,27 @@ namespace Galleon
 
         public void ChangeSail(int direction)
         {
-            SetSailStep(SailStep + System.Math.Sign(direction));
+            OrderSailStep(OrderedSailStep + System.Math.Sign(direction));
         }
 
+        internal void OrderSailStep(int step)
+        {
+            step = Mathf.Clamp(step, 0, 2);
+            if (Flooding.IsSunk || IsBoarding || step == OrderedSailStep) return;
+            OrderedSailStep = step;
+            sailOrders.Enqueue((Time.timeAsDouble + SailOrderDelay, step));
+        }
+
+        // Direct placement is used by scenario setup and validation.
         internal void SetSailStep(int step)
         {
-            if (!Flooding.IsSunk && !IsBoarding) SailStep = Mathf.Clamp(step, 0, 2);
+            if (!Flooding.IsSunk && !IsBoarding) ResetSailOrders(Mathf.Clamp(step, 0, 2));
+        }
+
+        void ResetSailOrders(int step)
+        {
+            sailOrders.Clear();
+            SailStep = OrderedSailStep = step;
         }
 
         bool HasGun(int index) => loaded != null && index >= 0 && index < loaded.Length && Rig.Guns[index];
@@ -299,6 +317,7 @@ namespace Galleon
         void SettleOnSinking()
         {
             CancelIgnitions();
+            ResetSailOrders(SailStep);
             NavalAudio.ShipSunk(this);
             RetireGrapple();
             Speed = driveSpeed = Rudder = requestedHelm = 0f;
@@ -348,7 +367,7 @@ namespace Galleon
             }
             Flooding.ResetForLaunch();
             ResetSwivelReload();
-            SailStep = 0;
+            ResetSailOrders(0);
             sailDisplay = 0f;
             System.Array.Clear(loaded, 0, loaded.Length);
             PlaceAtSea(SpawnCentre, spawnHeading);

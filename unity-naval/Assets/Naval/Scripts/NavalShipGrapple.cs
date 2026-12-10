@@ -96,7 +96,7 @@ namespace Galleon
         void StopForBoarding()
         {
             CancelIgnitions();
-            SailStep = 0;
+            ResetSailOrders(0);
             Speed = driveSpeed = requestedHelm = Rudder = 0f;
             Rig.SetWheel(0f);
         }

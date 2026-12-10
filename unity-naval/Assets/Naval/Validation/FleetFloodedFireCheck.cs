@@ -325,8 +325,9 @@ namespace Galleon
         {
             int index = Small ? ApproachWeatherGun() : GunIndex("下层右舷炮饰 04");
             Transform gun = Ship.Rig.Guns[index];
-            if (!Small) ApproachGun(gun);
+            if (!Small) yield return ApproachGun(gun);
             yield return Frames(3);
+            yield return HoldRouteCheck.FaceAfterApproach(game, gun);
             Enter("右舷炮");
             yield return FireAtRangeBoundary(index, gun, submerged: false);
             yield return FireAtRangeBoundary(index, gun, submerged: true);
@@ -343,6 +344,7 @@ namespace Galleon
                 Leave();
                 yield return CollectSupply(CannonAmmo.Round, SupplyBoxFor(index));
                 MoveToTestGun(index);
+                yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Guns[index]);
                 yield return UseKey();
                 yield return Frames(CannonLoadFrames);
             }
@@ -482,6 +484,7 @@ namespace Galleon
             int index = ApproachWeatherGun();
             Transform gun = Ship.Rig.Guns[index];
             yield return Frames(3);
+            yield return HoldRouteCheck.FaceAfterApproach(game, gun);
             Enter("右舷炮");
             yield return PrepareRangeGun(index);
 

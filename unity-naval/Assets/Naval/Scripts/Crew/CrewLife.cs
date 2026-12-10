@@ -16,7 +16,6 @@ namespace Galleon
         bool suicideConsumed;
         const float SuicideHoldSeconds = 2f;
         internal float SuicideProgress => (float)(suicideHeldSeconds / SuicideHoldSeconds);
-        float livingViewDistance;
 
         public override int Health => life.Current;
         public bool IsDead => movement == Movement.Dead;
@@ -112,8 +111,10 @@ namespace Galleon
             HoldProgress = 0f;
             Prompt = "";
             respawnAt = Time.timeAsDouble + (homeShip.IsBoarding ? ShipCompany.BoardingRespawnSeconds : RespawnDelay);
-            livingViewDistance = desiredDistance;
-            cameraDistance = 0f;
+            // Start above the body even when the living sailor was looking level or up.
+            pitch = Mathf.Clamp(pitch, 15f, 62f);
+            deathOrbitDistance = 3.45f;
+            deathCameraDistance = 0f;
             sailor.LieDown(forward, up);
             NavalAudio.Voice(this, SailorLine.Death);
             NotifyDeath();
@@ -173,9 +174,11 @@ namespace Galleon
             floatingBody = false;
             life.Restore();
             pistolCooldown = 0f;
-            desiredDistance = livingViewDistance;
-            StandOnDeck(localFoot, 0f);
-            ResetRespawnView();
+            // Face the bow on the sloop's open deck and the stairs when returning below deck on the brigantine.
+            float heading = ship.Definition.Type == ShipType.Sloop ? 0f
+                : Mathf.Atan2(-localFoot.x, 12.65f - localFoot.z) * Mathf.Rad2Deg;
+            StandOnDeck(localFoot, heading);
+            UpdateCamera(1f);
         }
     }
 }

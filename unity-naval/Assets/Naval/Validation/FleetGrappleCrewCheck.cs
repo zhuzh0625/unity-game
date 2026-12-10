@@ -72,12 +72,14 @@ namespace Galleon
                 var hookFoot = defender.Company.HookWork.position - defender.transform.up;
                 Fixture(Ship.transform.InverseTransformPoint(hookFoot));
                 var beforeUnhook = SnapshotCannonPoints();
+                yield return HoldRouteCheck.FaceAfterApproach(game, defender.Company.HookWork);
                 Enter("钩爪");
                 Crew.Tick(default, 4f);
                 Require(Crew.HoldProgress > .39f && Ship.IsBoarding, "first unhook attempt is still in progress at four seconds");
                 Leave();
                 Require(Crew.HoldProgress == 0f && Ship.IsBoarding, "interrupting unhooking clears the work clock");
                 RequireCannonPoints(beforeUnhook, null, 0, null, "interrupted player unhook gives no points");
+                yield return HoldRouteCheck.FaceAfterApproach(game, defender.Company.HookWork);
                 Enter("钩爪");
                 Crew.Tick(default, 9.7f);
                 for (int i = 0; i < 3; i++) Tick();

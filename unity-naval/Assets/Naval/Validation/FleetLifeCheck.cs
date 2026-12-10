@@ -38,6 +38,7 @@ namespace Galleon
 
                 Crew.ReadDeviceInput = false;
                 int gun = ApproachWeatherGun();
+                yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Guns[gun]);
                 Ship.Load(gun);
                 yield return UseKey();
                 Require(Crew.IsAiming && Ship.IsLoaded(gun), "sailor operated a loaded gun before the fatal hit");
@@ -201,6 +202,10 @@ namespace Galleon
             yield return new WaitForEndOfFrame();
             Require(!pose && !skin && Crew.Health == CrewPlayer.MaxHealth && !game.IsGameOver &&
                 OnlyDeckhand().transform.IsChildOf(Crew.transform), "old corpse destroyed and exactly one full-health sailor returned to own ship");
+            CheckCrewEye("respawned sailor");
+            var newBody = Array.Find(OnlyDeckhand().GetComponentsInChildren<SkinnedMeshRenderer>(),
+                r => r.sharedMesh && r.sharedMesh.name == "Body");
+            Require(newBody && !SailorDrawable(newBody), "respawn restores first person with the new sailor's body hidden");
             CheckLifeHud(false, false);
         }
 
@@ -307,26 +312,11 @@ namespace Galleon
 
         void CheckWeatherRespawnView()
         {
-            var skin = Array.Find(Crew.GetComponentsInChildren<SkinnedMeshRenderer>(),
-                r => r.sharedMesh && r.sharedMesh.name == "Body");
-            Require(skin, "respawned player's body is available to render");
             var camera = game.MainCamera;
-            int visible = 0;
-            float bottom = 1f, top = 0f;
-            foreach (var bone in skin.bones)
-            {
-                Vector3 point = camera.WorldToViewportPoint(bone.position);
-                if (point.z <= camera.nearClipPlane || point.x <= .04f || point.x >= .96f ||
-                    point.y <= .04f || point.y >= .96f) continue;
-                Vector3 ray = bone.position - camera.transform.position;
-                if (Physics.Raycast(camera.transform.position, ray.normalized, ray.magnitude - .03f,
-                    Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)) continue;
-                visible++;
-                top = Mathf.Max(top, point.y);
-                bottom = Mathf.Min(bottom, point.y);
-            }
-            Require(SailorOnCamera(skin) && visible >= 3 && top - bottom >= .12f,
-                $"initial weather-deck view from {CrewOnShip:F2}: visible body bones={visible}, viewport height={top - bottom:F2}");
+            bool overheadClear = !Physics.Raycast(camera.transform.position, Ship.transform.up, 2f,
+                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            Require(overheadClear && Mathf.Abs(Vector3.Dot(camera.transform.forward, Ship.transform.up)) < .2f,
+                $"initial first-person view at {CrewOnShip:F2} faces the horizon on the open weather deck");
         }
 
         void CheckLowerFoot(Vector3 local)
@@ -438,7 +428,7 @@ namespace Galleon
             float pitch = -Mathf.Asin(Mathf.Clamp(gaze.y, -1f, 1f)) * Mathf.Rad2Deg;
             Tick(new CrewCommand { Look = new Vector2(Mathf.DeltaAngle(yaw, 0f) / .115f, (pitch - 46f) / .10f) });
             yield return new WaitForEndOfFrame();
-            Require(SailorOnCamera(renderer), "closed grating is in the normal third-person game camera");
+            Require(SailorOnCamera(renderer), "closed grating is in the player's first-person view");
             yield return Photograph("closed-hatch-" + type);
 
             yield return HoldRouteCheck.WalkTo(game, aft, (ok, label, detail) => Require(ok, label + " " + detail));

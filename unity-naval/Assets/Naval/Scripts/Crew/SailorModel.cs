@@ -19,6 +19,7 @@ namespace Galleon
         readonly Transform muzzle, spine, rightShoulder;
         readonly AnimationState pistolStride, medicineHold;
         readonly Quaternion standingSpine;
+        FirstPersonEquipment equipment;
         AnimationState current, previous;
         Quaternion sampledSpine, sampledShoulder;
         float aimPitch, strideWeight;
@@ -28,6 +29,7 @@ namespace Galleon
         internal Vector3 Foot => stance.position;
         internal Vector3 Forward => stance.forward;
         internal Vector3 PistolMuzzle => muzzle.position;
+        internal Vector3 PresentedPistolMuzzle => equipment != null && equipment.ShowingPistol ? equipment.Muzzle : muzzle.position;
         internal float PistolClipSeconds { get; }
 
         internal SailorModel(Transform parent)
@@ -267,6 +269,19 @@ namespace Galleon
         }
 
         internal void SetVisible(bool show)
+        {
+            equipment?.Hide();
+            SetBodyVisible(show);
+        }
+
+        internal void ShowFirstPerson(Camera view)
+        {
+            SetBodyVisible(false);
+            equipment ??= new FirstPersonEquipment(stance, renderers, muzzle);
+            equipment.Draw(view.transform, current.normalizedTime);
+        }
+
+        void SetBodyVisible(bool show)
         {
             if (visible == show) return;
             visible = show;

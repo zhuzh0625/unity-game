@@ -30,16 +30,19 @@ namespace Galleon
             for (int index = 0; index < Ship.Rig.SwivelGuns.Length; index++)
             {
                 var swivel = Ship.Rig.SwivelGuns[index];
-                StandAtTestSwivel(index);
+                yield return StandAtTestSwivel(index);
+                yield return new WaitForEndOfFrame();
+                var priorHeading = Ship.transform.InverseTransformDirection(game.MainCamera.transform.forward);
                 yield return EnterTestSwivel(index);
                 CheckSwivelOptics(swivel);
                 yield return UseKey(Key.E);
+                CheckRestoredLook(priorHeading);
                 Require(Crew.StationName.Length == 0 && !game.GetComponent<VoyageHud>().IsSwivelSightVisible,
                     $"E releases {swivel.Station.name} back to the deck");
                 if (!Small) continue;
                 var gun = Ship.Rig.Guns.OrderBy(g => Vector3.Distance(g.position, swivel.Station.position)).First();
                 if (!Ship.IsLoaded(Array.IndexOf(Ship.Rig.Guns, gun))) Ship.Load(Array.IndexOf(Ship.Rig.Guns, gun));
-                ApproachGun(gun);
+                yield return ApproachGun(gun);
                 Require(Crew.Prompt.Contains("舷炮") && !Crew.Prompt.Contains("旋转炮"),
                     $"on deck by {gun.name}, prompt='{Crew.Prompt}'");
                 yield return UseKey(Key.E);
@@ -68,10 +71,10 @@ namespace Galleon
                 // Keep both poses fixed so measured angular changes come entirely from mouse input.
                 Ship.enabled = target.enabled = false;
                 Physics.SyncTransforms();
-                StandAtTestSwivel(index);
+                yield return StandAtTestSwivel(index);
                 while (!Ship.IsSwivelReady(index)) yield return null;
                 yield return CheckSwivelStationSelection();
-                StandAtTestSwivel(index);
+                yield return StandAtTestSwivel(index);
                 var local = target.transform.InverseTransformPoint(gun.Pivot.position);
                 var aimPoint = target.transform.TransformPoint(0f, target.Definition.Data.mainDeck - .24f,
                     Mathf.Clamp(local.z, target.Definition.Length * .12f, target.Definition.Length * .88f));

@@ -49,6 +49,22 @@ namespace Galleon
             yield return null;
             Require(game.IsInMenu && !game.Crew, "return-to-fleet leaves the final personal scoreboard");
 
+            yield return StartFleetScoreRound(captain: false);
+            yield return HoldKeys(2, Key.Tab);
+            yield return new WaitForEndOfFrame();
+            CheckScoreboardRows();
+            yield return HoldKeys(2);
+            var enemyCaptain = game.Navy.Company.Captain;
+            enemyCaptain.TakeWeaponDamage(CrewHealth.Maximum, Crew, CrewKillWeapon.Pistol);
+            var enemyGunner = game.Navy.Company.Mates.First(mate => mate.Duty == CrewDuty.Gunner);
+            Crew.TakeWeaponDamage(CrewHealth.Maximum, enemyGunner, CrewKillWeapon.Cutlass);
+            yield return new WaitForEndOfFrame();
+            CheckVisibleFeedNames(0, "海军" + enemyGunner.name, "玩家");
+            CheckVisibleFeedNames(1, "玩家", "海军" + enemyCaptain.name + "（船长）");
+            yield return PhotographGameCamera("3v3-crew-kill-names", withHud: true);
+            game.ReturnToMenu();
+            yield return null;
+
             game.SelectShip(ShipType.Brigantine);
             game.StartVoyage();
             using (new AcceptanceCompanyFixture(Ship, game.Navy))
@@ -141,7 +157,9 @@ namespace Galleon
                     var bg = row.GetComponent<Image>().color;
                     bool highlighted = bg.r > bg.b * 1.2f;
                     if (highlighted) highlights++;
-                    var expected = new[] { entry.Name, entry.ShipName, entry.Kills.ToString(), entry.Deaths.ToString(), entry.Points.ToString() };
+                    string visibleName = entry.Member == Crew ? "玩家" : entry.Member.name;
+                    if (entry.Ship.Company.Captain == entry.Member) visibleName += "（船长）";
+                    var expected = new[] { visibleName, entry.ShipName, entry.Kills.ToString(), entry.Deaths.ToString(), entry.Points.ToString() };
                     Require(highlighted == (entry.Member == Crew), $"{team.name} row {i + 1} {entry.Name} player highlight={highlighted}");
                     for (int column = 0; column < ScoreCellKeys.Length; column++)
                     {

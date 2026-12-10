@@ -27,6 +27,7 @@ namespace Galleon
             var friend = game.Ships.First(vessel => vessel.IsPirate && vessel != Ship && vessel.Definition.Type == type);
             Vector3 enemyBerth = enemy.transform.position, friendBerth = friend.transform.position;
             int gunIndex = ApproachWeatherGun();
+            yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Guns[gunIndex]);
             var gun = Ship.Rig.Guns[gunIndex];
             yield return UseKey();
             Require(Crew.IsAiming && Crew.StationName == "右舷炮", "keyboard E occupied the player's starboard cannon");
@@ -77,7 +78,7 @@ namespace Galleon
             var nextGun = Ship.Rig.Guns.First(candidate => candidate != gun &&
                 Vector3.Dot(candidate.forward, Ship.transform.right) > .9f);
             gunIndex = System.Array.IndexOf(Ship.Rig.Guns, nextGun);
-            ApproachGun(nextGun);
+            yield return ApproachGun(nextGun);
             yield return UseKey();
             Require(Crew.IsAiming && Crew.StationName == "右舷炮", "player occupied a different cannon");
             RequireCannonResult(null, null);

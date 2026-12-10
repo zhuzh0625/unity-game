@@ -165,9 +165,10 @@ namespace Galleon
                 Ship.Flooding.IsSunk && Ship.RespawnSecondsRemaining > 1f,
                 "elapsed personal ten seconds still waits for the independently sunk home ship");
             yield return BattleWait(3.1f);
+            yield return new WaitForEndOfFrame();
+            CheckCrewEye("3v3 respawn after sinking");
             Require(!Ship.Flooding.IsSunk && Crew.Health == 100 && Crew.transform.parent == Ship.transform &&
                 Ship.Company.Mates.All(mate => mate.Health == 100) &&
-                Vector3.Distance(camera.position, Crew.transform.position) < 5f &&
                 Mathf.Abs(Vector3.Dot(camera.forward, Crew.transform.up)) < .2f,
                 "ship and crew respawn once both clocks expire and restore the living camera");
         }
@@ -197,6 +198,7 @@ namespace Galleon
             Physics.SyncTransforms();
             Tick();
             Require(Crew.IsSwimming, $"swimming outside {vessel.name} ({vessel.IsPirate})");
+            yield return FaceLadder(vessel, ladder);
             for (int i = 0; i < 65 && Crew.IsSwimming; i++)
             {
                 Vector3 toward = vessel.transform.TransformPoint(ladder.bottom) - Crew.transform.position;

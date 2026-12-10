@@ -87,17 +87,39 @@ namespace Galleon
             }
         }
 
-        Animation CombatAnimation => Crew.GetComponentInChildren<Animation>(true);
+        Transform CombatRig => Crew.transform.Find("水手站位/Deckhand_R07");
+        Transform FirstPersonEquipmentRig => Crew.transform.Find("水手站位/FirstPersonEquipment");
+        Animation CombatAnimation => CombatRig.GetComponentInChildren<Animation>(true);
+
+        Renderer FirstPersonProp(string name)
+        {
+            var prop = FirstPersonEquipmentRig.Find("View_" + name);
+            Require(prop && prop.TryGetComponent<Renderer>(out _), "first-person renderer exists for " + name);
+            return prop.GetComponent<Renderer>();
+        }
+
+        void CheckFirstPersonProps(string selected)
+        {
+            var equipment = FirstPersonEquipmentRig;
+            Require(equipment && (selected == null || equipment.gameObject.activeInHierarchy) &&
+                CombatRig.GetComponentsInChildren<Renderer>(true).All(r => r.shadowCastingMode == ShadowCastingMode.ShadowsOnly),
+                "equipped first-person props are active and the original player model casts shadows only");
+            foreach (string prop in new[] { "Pistol", "Cutlass", "MedicineBottle", "CarryPowder", "CarryRound", "CarryGrape", "CarryGrapple" })
+            {
+                var renderer = FirstPersonProp(prop);
+                Require(SailorDrawable(renderer) == (selected == prop) &&
+                    (selected != prop || SailorOnCamera(renderer)), $"first-person {prop} display matches selection {selected ?? "none"}");
+            }
+            Require(equipment.GetComponentsInChildren<Renderer>(true).Where(SailorDrawable).All(renderer =>
+                selected != null && (renderer.name == "View_" + selected ||
+                    (selected == "MedicineBottle" && renderer.name == "View_MedicineBottleCork"))),
+                "the selected prop is the sole drawable first-person equipment, with no body or arms");
+        }
 
         void CheckCombatGear(CrewWeapon expected, bool aiming = false)
         {
-            var props = CombatAnimation.GetComponentsInChildren<MeshRenderer>(true);
-            var pistol = Array.Find(props, r => r.name == "Pistol");
-            var cutlass = Array.Find(props, r => r.name == "Cutlass");
-            Require(Crew.Weapon == expected && pistol && cutlass &&
-                SailorDrawable(pistol) == (expected == CrewWeapon.Pistol) &&
-                SailorDrawable(cutlass) == (expected == CrewWeapon.Cutlass),
-                $"equipped {Crew.Weapon}, expected {expected}; pistol and cutlass mesh visibility follows selection");
+            Require(Crew.Weapon == expected, $"equipped {Crew.Weapon}, expected {expected}");
+            CheckFirstPersonProps(expected == CrewWeapon.None ? null : expected.ToString());
             var hud = game.transform.Find("航海界面/航行界面");
             var sight = hud.Find("PistolSight");
             Require(Crew.IsPistolAiming == aiming && sight.gameObject.activeInHierarchy == aiming && !hud.Find("CrewWeapon"),
@@ -146,14 +168,14 @@ namespace Galleon
                 if (Mathf.Abs(horizontal) < .30f && Mathf.Abs(vertical) < .30f) break;
                 var look = new Vector2(Mathf.Clamp(horizontal, -48f, 48f) / .115f,
                     Mathf.Clamp(vertical, -24f, 24f) / .1f);
-                // In an unfocused standalone the shell can release the pointer. Replay only the orbit in that case.
+                // An unfocused standalone can release the pointer, so replay the look command directly there.
                 if (deviceLook) CombatMouse(look: look);
                 else Crew.Tick(new CrewCommand { Look = look }, .0001f);
                 yield return null;
             }
             Vector3 screen = camera.WorldToViewportPoint(point());
             Require(screen.z > 0f && Mathf.Abs(screen.x - .5f) < .012f && Mathf.Abs(screen.y - .5f) < .012f,
-                $"aimed the third-person camera at viewport {screen:F3}, device mouse look={deviceLook}");
+                $"aimed the first-person camera at viewport {screen:F3}, device mouse look={deviceLook}");
         }
 
         IEnumerator ShootCombat(CombatDummy left, CombatDummy right, bool hit, bool capture = true)
@@ -169,8 +191,9 @@ namespace Galleon
                 Crew.PistolCooldownRemaining <= 5f + .001f && MuzzleHeight(muzzle) > 1.12f,
                 $"fresh left press discharged the raised pistol on that frame and started {Crew.PistolCooldownRemaining:F2}s reload");
             var plume = FindAnyObjectByType<PistolSmoke>();
-            Require(plume && Vector3.Distance(muzzle.position, plume.transform.position) < .6f,
-                "smoke appeared beside the raised muzzle on the discharge frame");
+            Require(plume && Vector3.Distance(FirstPersonPistolMuzzle.position, plume.transform.position) < .6f &&
+                SailorOnCamera(plume.GetComponent<SpriteRenderer>()),
+                "smoke appeared beside the first-person muzzle on the discharge frame");
             Require(left.Health == priorLeft - (hit ? CrewPlayer.PistolDamage : 0) && right.Health == priorRight,
                 $"pistol {(hit ? "hit the left target" : "missed both targets")}: HP {left.Health}/{right.Health}");
             yield return new WaitForEndOfFrame();
@@ -181,6 +204,8 @@ namespace Galleon
 
         Transform PistolMuzzle() =>
             Array.Find(CombatAnimation.GetComponentsInChildren<Transform>(true), t => t.name == "PistolMuzzle");
+
+        Transform FirstPersonPistolMuzzle => FirstPersonEquipmentRig.Find("View_PistolMuzzle");
 
         float MuzzleHeight(Transform muzzle) => Crew.transform.InverseTransformPoint(muzzle.position).y;
 
@@ -206,9 +231,10 @@ namespace Galleon
         IEnumerator CheckAimInput(CombatDummy left, CombatDummy right)
         {
             var muzzle = PistolMuzzle();
-            Require(muzzle && SailorOnCamera(muzzle.GetComponentInParent<MeshRenderer>()), "equipped pistol model visible at the sailor's hand");
+            Require(muzzle && FirstPersonPistolMuzzle, "equipped pistol has separate physical and first-person muzzles");
+            var presented = FirstPersonProp("Pistol");
             float low = MuzzleHeight(muzzle);
-            yield return Photograph("combat-pistol-equipped");
+            yield return PhotographGameCamera("combat-pistol-equipped", withHud: true, rendered: presented);
             yield return AimCombat(() => left.AimPoint);
             CombatMouse(left: true);
             yield return null;
@@ -226,20 +252,21 @@ namespace Galleon
             yield return AimCombat(() => left.AimPoint);
             CheckCombatGear(CrewWeapon.Pistol, true);
             float raised = MuzzleHeight(muzzle);
-            Require(raised > low + .35f && raised > 1.12f && SailorOnCamera(muzzle.GetComponentInParent<MeshRenderer>()),
-                $"right click alone visibly raised the muzzle from {low:F2}m to {raised:F2}m");
-            yield return Photograph("combat-pistol-aim");
+            Require(raised > low + .35f && raised > 1.12f &&
+                Mathf.Abs(game.MainCamera.fieldOfView - 62f) < .1f,
+                $"right click raised the physical muzzle from {low:F2}m to {raised:F2}m and set the 62° aiming view");
+            yield return PhotographGameCamera("combat-pistol-aim", withHud: true, rendered: presented);
 
             yield return AimCombat(() => left.AimPoint + Ship.transform.up * 1.45f);
             float up = BarrelElevation(muzzle);
             yield return AimCombat(() => left.AimPoint - Ship.transform.up * .85f);
             float down = BarrelElevation(muzzle);
-            Require(up > down + 14f, $"looking up then down tilted the rendered grip-to-muzzle axis from {up:F1}° to {down:F1}°");
+            Require(up > down + 14f, $"looking up then down tilted the physical grip-to-muzzle axis from {up:F1}° to {down:F1}°");
             yield return AimCombat(() => left.AimPoint);
 
             Vector3 start = CrewOnShip;
             float lowest = raised;
-            var skin = Crew.GetComponentInChildren<SkinnedMeshRenderer>();
+            var skin = CombatRig.GetComponentInChildren<SkinnedMeshRenderer>();
             var pelvis = SailorBone(skin, "Pelvis");
             var foot = SailorBone(skin, "Foot.L");
             Vector3 initialFoot = pelvis.InverseTransformDirection(foot.position - pelvis.position);
@@ -263,7 +290,8 @@ namespace Galleon
             yield return RightClickAim(false);
             yield return NoDischarge(left, right, false, "second right click cancelled aim");
             float lowered = MuzzleHeight(muzzle);
-            Require(lowered < raised - .35f, $"cancelled aim lowered the pistol to {lowered:F2}m");
+            Require(lowered < raised - .35f && Mathf.Abs(game.MainCamera.fieldOfView - 74f) < .1f,
+                $"cancelled aim lowered the physical muzzle to {lowered:F2}m and returned to the 74° view");
             yield return Photograph("combat-pistol-aim-cancel");
             CombatMouse(left: true);
             yield return null;
@@ -404,6 +432,7 @@ namespace Galleon
             Require(!smoke.transform.parent && SailorOnCamera(plume) && plume.sprite && plume.sprite.texture &&
                 plume.sprite.texture.format == TextureFormat.RGBA32 && initialProgress >= 0f && initialProgress < .1f,
                 "a new unparented RGBA32 smoke sprite was visible at discharge");
+            yield return PhotographGameCamera("combat-smoke-first-person", rendered: plume);
             yield return HoldKeys(11, Key.A);
             yield return HoldKeys(1);
             yield return new WaitForEndOfFrame();
@@ -412,7 +441,7 @@ namespace Galleon
             plume.GetPropertyBlock(block);
             float mid = block.GetFloat("_Progress");
             Require(movement.magnitude > .50f && following < .35f && mid > .24f && mid < .45f &&
-                smoke.transform.position.y > cloud.y && SailorOnCamera(plume),
+                smoke.transform.position.y > cloud.y,
                 $"player strafed {movement.magnitude:F2}m while the rising cloud moved only {following:F2}m along that direction, fade {mid:F2}");
             yield return Photograph("combat-smoke-strafe");
             yield return HoldKeys(11, Key.D);
@@ -437,9 +466,9 @@ namespace Galleon
             yield return KeyTap(Key.Digit2);
             CheckCombatGear(CrewWeapon.Cutlass);
             var animation = CombatAnimation;
+            var presented = FirstPersonProp("Cutlass");
             var mesh = ReadCutlassMesh(animation);
             yield return AimCombat(() => right.AimPoint);
-            yield return CutlassCameraPitch(3f);
             float far = CombatDistance(right);
             int leftBefore = left.Health;
             var single = new CutlassSweep();
@@ -451,7 +480,7 @@ namespace Galleon
             Require(Crew.IsAttacking, "single click started swinging on the next input frame");
             CombatMouse();
             double lastActive = 0d;
-            bool capturedLevel = false;
+            bool capturedSweep = false;
             for (int i = 0; i < 48 && Crew.IsAttacking; i++)
             {
                 lastActive = Time.timeAsDouble;
@@ -460,10 +489,10 @@ namespace Galleon
                 {
                     float phase = animation[clip].normalizedTime;
                     single.Sample(mesh, phase);
-                    if (!capturedLevel && phase >= .66f)
+                    if (!capturedSweep && phase >= contactPhase && SailorOnCamera(presented))
                     {
-                        capturedLevel = true;
-                        yield return Photograph("cutlass-v3-level");
+                        capturedSweep = true;
+                        yield return PhotographGameCamera("cutlass-first-person-sweep", withHud: true, rendered: presented);
                     }
                 }
                 yield return null;
@@ -477,6 +506,7 @@ namespace Galleon
                 right.Health == 100 && left.Health == leftBefore,
                 $"single click was active at {lastActiveAfter:F3}s and finished by {finishedAfter:F3}s; neither target took damage at {far:F2}m");
             CheckCutlassSweep(single, "CutlassSlash", mesh);
+            Require(capturedSweep, "the first-person blade was rendered during the open-air cutlass swing");
 
             Vector3 start = CrewOnShip;
             for (int i = 0; i < 70 && CombatDistance(right) > 1.15f; i++)
@@ -495,7 +525,6 @@ namespace Galleon
             Require(CombatDistance(right) < 1.30f && Vector3.Distance(start, CrewOnShip) > 1.4f && !Crew.IsSwimming,
                 $"walked on deck from {start:F2} to {CrewOnShip:F2}; right target now {CombatDistance(right):F2}m away");
             yield return AimCombat(() => right.AimPoint);
-            yield return CutlassCameraPitch(48f);
             int prior = right.Health;
             string previousStrike = "";
             double priorStrike = 0d;
@@ -519,11 +548,12 @@ namespace Galleon
                     bool toRight = clip == "CutlassSlashRight";
                     if (strikes == 0 || (strikes == 1 && toRight)) firstRight.Sample(mesh, phase);
                     if ((strikes == 1 && !toRight) || (strikes == 2 && !toRight)) firstLeft.Sample(mesh, phase);
-                    if (phase >= .66f && phase < .76f && (toRight ? !capturedRight : !capturedLeft))
+                    if (phase > contactPhase + .06f && phase < .76f && SailorOnCamera(presented) &&
+                        (toRight ? !capturedRight : !capturedLeft))
                     {
                         if (toRight) capturedRight = true;
                         else capturedLeft = true;
-                        photograph = toRight ? "cutlass-v3-over-right" : "cutlass-v3-over-left";
+                        photograph = toRight ? "cutlass-first-person-right" : "cutlass-first-person-left";
                     }
                 }
                 if (right.Health != prior)
@@ -541,17 +571,24 @@ namespace Galleon
                     priorStrike = now;
                     prior = right.Health;
                 }
-                if (photograph != null) yield return Photograph(photograph);
+                if (photograph != null)
+                {
+                    if (photograph.StartsWith("cutlass-first-person", StringComparison.Ordinal))
+                        yield return PhotographGameCamera(photograph, withHud: true, rendered: presented);
+                    else yield return Photograph(photograph);
+                }
             }
             CombatMouse();
             Time.captureDeltaTime = Step;
             CheckCutlassSweep(firstRight, "CutlassSlashRight", mesh);
             CheckCutlassSweep(firstLeft, "CutlassSlash", mesh);
+            Require(capturedRight && capturedLeft, "both alternating cutlass sweeps drew in the first-person view");
             Require(right.Health == 0 && strikes == 4 && left.Health == leftBefore,
                 "four alternating cutlass swings downed only the right target");
             var body = right.GetComponentInChildren<Animation>(true);
             var skin = right.GetComponentInChildren<SkinnedMeshRenderer>(true);
             Vector3 deathSite = Ship.transform.InverseTransformPoint(right.transform.position);
+            yield return AimCombat(() => right.transform.TransformPoint(Vector3.up * .35f));
             yield return new WaitForEndOfFrame();
             CheckTargetHud(0, leftBefore);
             CheckTargetHud(1, 0);
@@ -569,6 +606,7 @@ namespace Galleon
                 Vector3.Distance(deathSite, Ship.transform.InverseTransformPoint(right.transform.position)) < .01f,
                 $"right target revived in place after {respawn:F2}s; other target still has {left.Health} HP");
             yield return HoldKeys(4);
+            yield return AimCombat(() => right.AimPoint);
             yield return new WaitForEndOfFrame();
             CheckTargetHud(0, leftBefore);
             CheckTargetHud(1, 100);
@@ -590,8 +628,9 @@ namespace Galleon
         CutlassMesh ReadCutlassMesh(Animation animation)
         {
             var renderer = Array.Find(animation.GetComponentsInChildren<MeshRenderer>(), r => r.name == "Cutlass");
-            Require(renderer && renderer.TryGetComponent<MeshFilter>(out _) && SailorOnCamera(renderer),
-                "the imported cutlass is drawn in the player camera");
+            Require(renderer && renderer.TryGetComponent<MeshFilter>(out _) && renderer.shadowCastingMode == ShadowCastingMode.ShadowsOnly &&
+                FirstPersonProp("Cutlass").GetComponent<MeshFilter>().sharedMesh == renderer.GetComponent<MeshFilter>().sharedMesh,
+                "the first-person cutlass uses the imported blade mesh sampled on the physical rig");
             var mesh = renderer.GetComponent<MeshFilter>().sharedMesh;
             var materials = renderer.sharedMaterials;
             int steel = Array.FindIndex(materials, m => m.name == "Satin slate steel");
@@ -707,7 +746,7 @@ namespace Galleon
             else Crew.Tick(new CrewCommand { Look = look }, .0001f);
             yield return null;
             yield return new WaitForEndOfFrame();
-            Require(Mathf.Abs(Pitch() - degrees) < 1f, $"normal orbit positioned the player camera at {Pitch():F1}° for the blade view");
+            Require(Mathf.Abs(Pitch() - degrees) < 1f, $"mouse look positioned the player camera at {Pitch():F1}°");
         }
 
         static string ActiveSlash(Animation animation)
@@ -736,6 +775,7 @@ namespace Galleon
             Require(!Crew.IsJumping && Crew.PistolCooldownRemaining == 0f, "jump landed with pistol still ready");
             Crew.ReadDeviceInput = false;
             int gun = ApproachWeatherGun();
+            yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Guns[gun]);
             Ship.Load(gun);
             Crew.ReadDeviceInput = true;
             yield return RightClickAim(true);

@@ -251,7 +251,7 @@ namespace Galleon
             string role = captain ? "船长" : "船员";
             var status = game.transform.Find("航海界面/航行界面/船员编制/值舵").GetComponent<TMP_Text>();
             Require(game.IsPlayerHelmsman == captain && Crew.IsAtHelm == captain && Ship.Company.CanSteer(Crew) == captain &&
-                (Ship.Company.Captain == Crew) == captain && Crew.Score.Name == "玩家" + role &&
+                (Ship.Company.Captain == Crew) == captain && Crew.Score.Name == (captain ? "玩家（船长）" : "玩家") &&
                 status.text == (captain ? "船长 · 正在掌舵" : "船员 · AI 掌舵"), role + " matches the helm, permissions, HUD and scoreboard name");
         }
 
@@ -349,8 +349,10 @@ namespace Galleon
                 hud.ManualBackButton.GetComponentInChildren<TMP_Text>()?.text == "返回" && text.Contains("航海手册") &&
                 text.Contains("移动与登船") && text.Contains("手持物品") && text.Contains("船上岗位") &&
                 text.Contains("WASD") && text.Contains("Shift") && text.Contains("舵轮") && text.Contains("舷炮") && text.Contains("舱底泵") &&
-                text.Contains("弹药箱按 E") && text.Contains("4 钩爪") && text.Contains("先装火药") &&
-                text.Contains("鼠标瞄准，左键发射") && text.Contains("旋转炮射程 200 米"),
+                text.Contains("对准箱内弹药按 E 直接拿取") && text.Contains("先装火药") &&
+                text.Contains("第一人称") && text.Contains("鼠标环顾") && text.Contains("手持物") &&
+                text.Contains("阵亡后可环顾尸体，滚轮缩放") &&
+                text.Contains("鼠标瞄准，左键开火") && text.Contains("旋转炮射程 200 米"),
                 "manual shows its title, Back action, and the common movement, equipment and station controls");
 
             if (game.IsFleetBattle)
@@ -488,6 +490,7 @@ namespace Galleon
 
         IEnumerator HelmAndWalk()
         {
+            yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Helm);
             Enter("舵轮");
             yield return Frames(10, new CrewCommand { Move = Vector2.right });
             var wheel = Ship.Rig.transform.Find("Wheel");
@@ -531,11 +534,12 @@ namespace Galleon
                 yield return new WaitForEndOfFrame();
         }
 
-        void ApproachGun(Transform gun)
+        IEnumerator ApproachGun(Transform gun)
         {
             var foot = Ship.transform.InverseTransformPoint(gun.position - gun.forward * (Small ? .32f : .55f));
             foot.y = Small ? gun.localPosition.y - .28f : Ship.Definition.Data.lowerDeck;
             Fixture(foot);
+            yield return HoldRouteCheck.FaceAfterApproach(game, gun);
         }
 
         bool ReticleVisible => game.GetComponent<VoyageHud>().IsGunSightVisible;
@@ -558,22 +562,31 @@ namespace Galleon
                 $"{gun.name} rendered sight yaw={Crew.GunYaw:F1} pitch={Crew.GunPitch:F1} error={angle:F3}° lateral={miss:F3}m outside={clearance:F3}m sailorDrawn={sailorDrawn} reticle={ReticleVisible}");
         }
 
-        void CheckOrbit(Vector3 priorHeading)
+        void CheckCrewEye(string context)
+        {
+            var stance = Crew.transform.Find("水手站位");
+            Require(stance, context + " has a sailor stance");
+            Vector3 eye = stance.position + Crew.transform.up * (Crew.IsSwimming ? .32f : 1.48f);
+            float error = Vector3.Distance(game.MainCamera.transform.position, eye);
+            Require(error < .035f, $"{context} places the camera at eye level (error {error:F3} m)");
+        }
+
+        void CheckRestoredLook(Vector3 priorHeading)
         {
             var camera = game.MainCamera.transform;
-            Vector3 pivot = Crew.transform.position + Ship.transform.up * 1.34f;
             Vector3 heading = Ship.transform.InverseTransformDirection(camera.forward);
-            Require(!Crew.IsAiming && Crew.StationName.Length == 0 && !ReticleVisible &&
-                    Vector3.Dot(camera.position - pivot, camera.forward) < -.02f && Vector3.Angle(heading, priorHeading) < .2f,
-                $"third-person orbit restored at crew, reticle={ReticleVisible} heading error={Vector3.Angle(heading, priorHeading):F3}°");
+            CheckCrewEye("released station");
+            Require(!Crew.IsAiming && !Crew.IsSwivelAiming && Crew.StationName.Length == 0 && !ReticleVisible &&
+                    Vector3.Angle(heading, priorHeading) < .2f,
+                $"released station restores free look, reticle={ReticleVisible} heading error={Vector3.Angle(heading, priorHeading):F3}°");
         }
 
         IEnumerator Gunport(string name, string photograph = null)
         {
             var gun = Ship.Rig.Guns[GunIndex(name)];
-            ApproachGun(gun);
+            yield return ApproachGun(gun);
             yield return new WaitForEndOfFrame();
-            Vector3 orbit = Ship.transform.InverseTransformDirection(game.MainCamera.transform.forward);
+            Vector3 priorHeading = Ship.transform.InverseTransformDirection(game.MainCamera.transform.forward);
             string side = Vector3.Dot(gun.forward, Ship.transform.right) > 0 ? "右舷炮" : "左舷炮";
             yield return UseKey();
             Require(Crew.StationName == side, $"keyboard E entered {side} at {name}");
@@ -600,7 +613,7 @@ namespace Galleon
                 Require(Time.timeScale > 0 && Crew.IsAiming && ReticleVisible, "resume restores the gun sight");
             }
             yield return UseKey();
-            CheckOrbit(orbit);
+            CheckRestoredLook(priorHeading);
         }
 
         void CheckGunRangeMarks(Transform gun)
@@ -727,6 +740,7 @@ namespace Galleon
                 out var helmFoot, out _), "authored helm stance for independent sailing case");
             Fixture(Ship.transform.InverseTransformPoint(helmFoot));
             yield return Frames(3);
+            yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Helm);
             Enter("舵轮");
             var canvas = Ship.Rig.transform.Find("SailJib");
             Require(Ship.Anchored && Ship.SailStep == 0 && canvas && canvas.localScale.y < .15f,
@@ -736,10 +750,12 @@ namespace Galleon
                 "Space at helm leaves a moored ship at anchor");
             var before = Ship.transform.position;
             yield return UseKey(Key.W);
+            yield return new WaitForSeconds(1f);
             yield return Frames(19);
             Require(!Ship.Anchored && Ship.SailStep == 1 && canvas.localScale.y > .45f && canvas.localScale.y < .7f,
                 "first W at helm weighs anchor and opens half canvas");
             yield return UseKey(Key.W);
+            yield return new WaitForSeconds(1f);
             yield return Frames(19);
             Require(!Ship.Anchored && Ship.SailStep == 2 && canvas.localScale.y > .98f,
                 "second W at helm opens full canvas");
@@ -749,10 +765,12 @@ namespace Galleon
                 Ship.Speed > .4f && Vector3.Distance(before, Ship.transform.position) > .6f,
                 "Space at helm leaves full sail and forward motion unchanged");
             yield return UseKey(Key.S);
+            yield return new WaitForSeconds(1f);
             yield return Frames(19);
             Require(!Ship.Anchored && Ship.SailStep == 1 && canvas.localScale.y > .45f && canvas.localScale.y < .7f,
                 "first S at helm reefs to half canvas while underway");
             yield return UseKey(Key.S);
+            yield return new WaitForSeconds(1f);
             yield return Frames(45);
             Require(Ship.Anchored && Ship.SailStep == 0 && canvas.localScale.y < .15f && Ship.Speed < .05f,
                 "second S at helm furls canvas, drops anchor and stops");
@@ -774,28 +792,35 @@ namespace Galleon
                 Require(!Crew.IsSwimming && !water.IsLeaking(index) && Crew.StationName.Length==0,"repaired source-facing breach " + index);
             }
             Require(water.ActiveDecals==0 && water.ActiveLeaks==0 && water.WaterHeight>water.DryHeight,"repairs stop ingress with residual water");
-            ApproachPump();
+            yield return ApproachPump();
             yield return Frames(2);
             Enter("舱底泵");
             float original=water.WaterHeight;
+            yield return new WaitForEndOfFrame();
+            var pumpEye = game.MainCamera.transform.position;
+            HoldRouteCheck.LookAt(game, pumpEye * 2f - Ship.Rig.Pumps[0].position);
             yield return Frames(4);
             var handle=Ship.Rig.transform.Find("PumpLever0");
-            Require(handle && Quaternion.Angle(handle.localRotation, Quaternion.identity)>3f && water.WaterHeight<original,
-                "pump lever animates while removing residual water");
+            Require(Crew.StationName == "舱底泵" && handle && Quaternion.Angle(handle.localRotation, Quaternion.identity)>3f && water.WaterHeight<original,
+                "turning away while pumping keeps the station active, moves the lever and lowers the water");
             for (int i=0;i<600 && water.WaterHeight>water.DryHeight;i++) yield return Frames(1);
             Require(!Crew.IsSwimming && water.WaterLevel01==0 && !water.WaterVisible && Crew.StationName.Length==0, "bilge pumped dry");
         }
 
-        void ApproachPump() => Fixture(Small ? new Vector3(0, 2.86f, 11f) : new Vector3(.77f, Ship.Definition.Data.lowerDeck, 9.13f));
+        IEnumerator ApproachPump()
+        {
+            Fixture(Small ? new Vector3(0, 2.86f, 11f) : new Vector3(.77f, Ship.Definition.Data.lowerDeck, 9.13f));
+            yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Pumps[0]);
+        }
 
         IEnumerator Defeat()
         {
             var water=Ship.Flooding;
             int low = GunIndex(Small ? "P2" : "下层右舷炮饰 04");
             var gun = Ship.Rig.Guns[low];
-            ApproachGun(gun);
+            yield return ApproachGun(gun);
             yield return new WaitForEndOfFrame();
-            Vector3 orbit = Ship.transform.InverseTransformDirection(game.MainCamera.transform.forward);
+            Vector3 priorHeading = Ship.transform.InverseTransformDirection(game.MainCamera.transform.forward);
             Ship.Load(low);
             yield return UseKey();
             Require(Ship.IsLoaded(low), "low gun primed for submergence test (independent setup)");
@@ -811,7 +836,7 @@ namespace Galleon
             Tick();
             Require(Crew.Prompt.Contains("已被淹没"), "flooding automatically releases the gun " + gun.name);
             yield return new WaitForEndOfFrame();
-            CheckOrbit(orbit);
+            CheckRestoredLook(priorHeading);
             for(int i=0;i<1600 && !water.IsSunk;i++) yield return null;
             Require(water.IsSunk && game.IsGameOver && game.GetComponent<VoyageHud>().IsDefeatVisible &&
                     Mathf.Abs(water.WaterHeight-water.SinkingHeight)<.002f,

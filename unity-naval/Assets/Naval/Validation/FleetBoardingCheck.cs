@@ -46,6 +46,7 @@ namespace Galleon
                 for (int i = 0; i < 45 && HorizontalTo(stand).magnitude > .16f; i++)
                     yield return HoldKeys(1, TowardKey(HorizontalTo(stand)));
                 yield return HoldKeys(1);
+                yield return HoldRouteCheck.FaceAfterApproach(game, gun);
                 yield return HoldKeys(1, Key.E);
                 yield return HoldKeys(2);
                 Require(Crew.IsAiming && Crew.StationName == "右舷炮" && !Crew.IsSwimming && !Crew.IsClimbing,
@@ -174,11 +175,12 @@ namespace Galleon
                 $"{name} surface crawl: head y={head.position.y:F2}, head-to-feet={bodyAxis:F2}, motion={travel:F2}, alignment={alignment:F2}");
             yield return HoldKeys(1);
             yield return new WaitForEndOfFrame();
-            var camera = game.MainCamera;
-            var visible = camera.WorldToViewportPoint(head.position);
-            Require(SailorOnCamera(body) && camera.transform.position.y > .12f && visible.z > 0 &&
-                visible.x > 0 && visible.x < 1 && visible.y > 0 && visible.y < 1,
-                $"{name} swimmer's head in view={visible:F2}, camera above water at y={camera.transform.position.y:F2}");
+            CheckCrewEye(name + " swimmer");
+            CheckEmptyHandedView(name + " swimmer");
+            var eye = game.MainCamera.transform.position;
+            float surface = game.GetComponent<NavalWorld>().SurfaceHeight(eye);
+            Require(!SailorDrawable(body) && eye.y > surface + .10f,
+                $"{name} swimmer sees over the surface by {eye.y - surface:F2} m with the player's head hidden");
 
             float nearest = float.PositiveInfinity;
             foreach (var candidate in Ship.Definition.Data.boardingLadders)
@@ -207,7 +209,7 @@ namespace Galleon
                 yield return HoldKeys(28);
             }
 
-            yield return SwimToLadder(ladder);
+            yield return SwimToLadder(ladder, capture);
             float middle = Mathf.Lerp(CrewOnShip.y, top.y, .58f);
             Keyboard(Key.W);
             for (int i = 0; i < 150 && Crew.IsClimbing && CrewOnShip.y < middle; i++) yield return null;
@@ -217,6 +219,14 @@ namespace Galleon
 
             yield return HoldKeys(1);
             var grip = CrewOnShip;
+            if (capture)
+            {
+                yield return FaceLadder(Ship, ladder, false);
+                Require(Crew.IsClimbing && Vector3.Distance(CrewOnShip, grip) < .015f &&
+                    Vector3.Dot(game.MainCamera.transform.forward, outward) > .8f,
+                    $"{name} turning to face the sea holds the same rung");
+                yield return FaceLadder(Ship, ladder);
+            }
             var hullStart = Ship.transform.position;
             if (capture) Ship.SetSailStep(2);
             yield return HoldKeys(24);
@@ -254,6 +264,13 @@ namespace Galleon
                     $"{name} reversed back outward across the cap");
             }
             yield return FinishAscent(ladder);
+            if (capture)
+            {
+                yield return FaceLadder(Ship, ladder, false);
+                Require(!Crew.IsClimbing && !Crew.Prompt.Contains("下梯"),
+                    $"{name} landing hides the descent action while looking out to sea");
+                yield return FaceLadder(Ship, ladder);
+            }
 
             // Back out at the landing, then descend below the gunwale on the same ladder.
             Keyboard(Key.S);
@@ -299,7 +316,18 @@ namespace Galleon
                 $"{name} resumed inward deck walk from {before:F2} to {CrewOnShip:F2}");
         }
 
-        IEnumerator SwimToLadder(BoardingLadder ladder)
+        IEnumerator FaceLadder(NavalShip vessel, BoardingLadder ladder, bool inward = true)
+        {
+            yield return HoldKeys(1);
+            yield return new WaitForEndOfFrame();
+            Vector3 outward = vessel.transform.right * Mathf.Sign(ladder.bottom.x);
+            var eye = game.MainCamera.transform.position;
+            HoldRouteCheck.LookAt(game, eye + (inward ? -outward : outward));
+            yield return null;
+            yield return new WaitForEndOfFrame();
+        }
+
+        IEnumerator SwimToLadder(BoardingLadder ladder, bool checkFacing = false)
         {
             var outward = Vector3.right * Mathf.Sign(ladder.bottom.x);
             var staging = ladder.bottom + outward * 1.35f;
@@ -307,11 +335,21 @@ namespace Galleon
                 yield return HoldKeys(1, TowardKey(HorizontalTo(staging)));
             Require(Crew.IsSwimming && HorizontalTo(staging).magnitude <= .14f,
                 $"{ladder.name} lined up outside the ladder at {CrewOnShip:F2}");
+            if (checkFacing)
+            {
+                yield return FaceLadder(Ship, ladder, false);
+                for (int i = 0; i < 45 && HorizontalTo(ladder.bottom).magnitude > .31f; i++)
+                    yield return HoldKeys(1, Key.S);
+                yield return HoldKeys(2);
+                Require(Crew.IsSwimming && !Crew.IsClimbing && HorizontalTo(ladder.bottom).magnitude <= .35f,
+                    $"{ladder.name} backing into touching distance while looking seaward does not grip");
+            }
             yield return SwimIntoGrip(ladder);
         }
 
         IEnumerator SwimIntoGrip(BoardingLadder ladder)
         {
+            yield return FaceLadder(Ship, ladder);
             for (int i = 0; i < 80 && Crew.IsSwimming; i++)
                 yield return HoldKeys(1, TowardKey(HorizontalTo(ladder.bottom)));
             Keyboard();
@@ -327,6 +365,8 @@ namespace Galleon
             Require(!Crew.IsClimbing && !Crew.IsSwimming && !Crew.IsJumping && !Crew.IsDead &&
                 Vector3.Distance(CrewOnShip, ladder.landing) < .62f,
                 $"{ladder.name} W crossed the rail and reached the deck at {CrewOnShip:F2}, landing={ladder.landing:F2}");
+            yield return new WaitForEndOfFrame();
+            CheckCrewEye(ladder.name + " deck landing");
             Require(Crew.Prompt.Contains("下梯"), $"{ladder.name} deck landing offered S to descend");
         }
 
@@ -340,8 +380,8 @@ namespace Galleon
             try
             {
                 yield return HoldKeys(5, swimKey);
-                Require(Crew.IsSwimming && IsPose(animation, "Swim") && SailorOnCamera(body),
-                    $"{name} imported R06 Swim is active on the visible sailor after entry");
+                Require(Crew.IsSwimming && IsPose(animation, "Swim") && !SailorDrawable(body),
+                    $"{name} imported Swim is active while the swimmer's body is hidden from first person");
                 double cycleStart = Time.timeAsDouble;
                 float phase = swim.normalizedTime;
                 Vector3 left = HandRelativeToSpine(spine, leftHand);
@@ -354,7 +394,7 @@ namespace Galleon
                 float leftTravel = Vector3.Distance(left, HandRelativeToSpine(spine, leftHand));
                 float rightTravel = Vector3.Distance(right, HandRelativeToSpine(spine, rightHand));
                 float halfSkin = SailorVertexTravel(body, baked, skin);
-                Require(Crew.IsSwimming && SailorOnCamera(body) && Mathf.Abs(halfPhase - .5f) < .08f &&
+                Require(Crew.IsSwimming && !SailorDrawable(body) && Mathf.Abs(halfPhase - .5f) < .08f &&
                     leftTravel > .12f && rightTravel > .12f && halfSkin > .16f,
                     $"{name} half stroke advanced {halfPhase:F2}, hands moved {leftTravel:F2}/{rightTravel:F2} m relative to spine, skin moved {halfSkin:F2} m");
                 yield return Photograph("swimming-opposite-" + type);

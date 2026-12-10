@@ -236,6 +236,14 @@ namespace Galleon
             sound.BeginVoyage(Pirate, ships);
         }
 
+        internal string CrewDisplayName(CrewDamageTarget member)
+        {
+            bool player = member == Crew;
+            bool captain = player ? !IsFleetBattle || IsPlayerHelmsman : member is CrewMate mate && mate.Duty == CrewDuty.Captain;
+            string name = player ? "玩家" : member.name;
+            return captain ? name + "（船长）" : name;
+        }
+
         void WatchCrew(CrewDamageTarget member, bool friendly)
         {
             friendlyCrew.Add(member, friendly);

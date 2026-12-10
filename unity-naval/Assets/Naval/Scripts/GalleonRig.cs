@@ -13,6 +13,7 @@ namespace Galleon
         public Transform[] GunMuzzles { get; private set; }
         public Transform[] AmmoBoxes { get; private set; }
         public Transform[] AmmoBoxStands { get; private set; }
+        internal MeshCollider[] AmmoContents { get; private set; }
         public Transform[] Pumps, Guns, LeakInside, LeakOutside;
         public MeshFilter[] OuterPlanking, InnerPlanking;
         public ShipDefinition Definition { get; private set; }
@@ -64,6 +65,12 @@ namespace Galleon
             GunMuzzles = Markers(measures.gunMuzzles, "GunMuzzles");
             AmmoBoxes = Markers(measures.ammoBoxes, "AmmoBoxes");
             AmmoBoxStands = Markers(measures.ammoBoxStands, "AmmoBoxStands");
+            AmmoContents = new MeshCollider[AmmoBoxes.Length];
+            for (int i = 0; i < AmmoBoxes.Length; i++)
+            {
+                string name = AmmoBoxes[i].name.Replace("_Center", "");
+                AmmoContents[i] = transform.Find(name).GetComponent<MeshCollider>();
+            }
             BindSwivels(measures.swivelGuns);
             LeakInside = Markers(measures.inside,"Inside");
             LeakOutside = Markers(measures.outside,"Outside");
@@ -114,6 +121,7 @@ namespace Galleon
         {
             public Transform Station { get; }
             public Transform Pivot { get; }
+            public Transform Barrel => barrel;
             public Transform Muzzle { get; }
             public Vector3 RestForward => Station.forward;
             public float RestYawDegrees { get; }

@@ -29,7 +29,7 @@ namespace Galleon
                     "only one cannon can hold a hook and the other can still be primed");
                 Ship.PlaceAtSea(new Vector3(920, 0, -280), 0);
                 Physics.SyncTransforms();
-                ApproachGun(Ship.Rig.Guns[starboard]);
+                yield return ApproachGun(Ship.Rig.Guns[starboard]);
                 var before = SnapshotCannonPoints();
                 int friendly = game.FriendlyTickets, hostile = game.EnemyTickets;
                 yield return UseKey(Key.E);
@@ -85,7 +85,7 @@ namespace Galleon
                 yield return UseKey(Key.E);
                 var direction = GrappleLane(target, starboard, 32f);
                 Require(LoadHook(Ship, starboard), "the missed gun requires another powder and hook");
-                ApproachGun(Ship.Rig.Guns[starboard]);
+                yield return ApproachGun(Ship.Rig.Guns[starboard]);
                 yield return UseKey(Key.E);
                 var angles = GunTestAngles(Ship.Rig.Guns[starboard], direction);
                 yield return SwivelMouse(mouse, new Vector2(angles.x / .10f, angles.y / .085f));
@@ -104,10 +104,11 @@ namespace Galleon
             yield return null;
         }
 
-        void StandAtTestSwivel(int index)
+        IEnumerator StandAtTestSwivel(int index)
         {
             var station = Ship.transform.InverseTransformPoint(Ship.Rig.SwivelGuns[index].Station.position);
             Fixture(Ship.Company.DeckPaths.ClosestFoot(station - Vector3.up * .9f, weatherDeck: true));
+            yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.SwivelGuns[index].Barrel);
         }
 
         IEnumerator CheckAttributedAIGrapple(bool snatch)

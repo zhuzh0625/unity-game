@@ -80,7 +80,8 @@ namespace Galleon
                 $"{mode} {scenario} face matches the mesh collider on both sides of the waterline");
             Tick(new CrewCommand { SailChange = 1 });
             Tick(new CrewCommand { SailChange = 1 });
-            Require(Ship.SailStep == 2 && Crew.IsAtHelm, $"{mode} {scenario} starts with full sail at the helm");
+            yield return WaitForAppliedSail(Ship, 2, $"{mode} {scenario} raises full sail");
+            Require(Crew.IsAtHelm, $"{mode} {scenario} starts with the player still at the helm");
 
             float highestGround = 0f, bestGap = float.PositiveInfinity;
             Vector2? firstContact = null;

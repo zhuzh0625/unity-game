@@ -294,13 +294,22 @@ namespace Galleon
                 }
                 if (depth > LadderTouchDepth || Mathf.Abs(offset) > candidate.halfWidth ||
                     local.y < candidate.bottom.y - SkinWidth || local.y > candidate.top.y + SkinWidth ||
-                    (!IsSwimming && outward > .15f)) continue;
+                    (!IsSwimming && outward > .15f) || !FacesLadder(vessel, candidate)) continue;
                 float distance = depth * depth + offset * offset;
                 if (distance >= best) continue;
                 best = distance;
                 owner = vessel;
                 nearest = candidate;
             }
+        }
+
+        bool FacesLadder(NavalShip vessel, BoardingLadder candidate)
+        {
+            // The rungs span several metres vertically. A swimmer can look up their length,
+            // and a sailor on deck can face inward and back down onto the same rungs.
+            var look = vessel.transform.InverseTransformDirection(LookRotation * Vector3.forward);
+            float inward = -Mathf.Sign(candidate.bottom.x) * look.x;
+            return inward > Mathf.Abs(look.z);
         }
 
         BoardingLadder LadderAtLanding()
@@ -312,7 +321,8 @@ namespace Galleon
                 Vector3 delta = foot - candidate.landing;
                 float outboard = delta.x * Mathf.Sign(candidate.bottom.x);
                 if (Mathf.Abs(foot.z - candidate.bottom.z) <= candidate.innerHalfWidth &&
-                    outboard >= -BodyRadius && outboard <= LandingClearance + SkinWidth && Mathf.Abs(delta.y) <= .20f) return candidate;
+                    outboard >= -BodyRadius && outboard <= LandingClearance + SkinWidth && Mathf.Abs(delta.y) <= .20f &&
+                    FacesLadder(ship, candidate)) return candidate;
             }
             return null;
         }
@@ -332,9 +342,8 @@ namespace Galleon
             climbLane = path.LaneAt(distance, z);
             verticalSpeed = 0f;
             transform.localPosition = path.Point(distance, climbLane);
-            yaw = ladder.top.x > 0f ? -90f : 90f;
             sailor.Place(Vector3.zero, 1f);
-            sailor.Face(yaw, true, 0f);
+            sailor.Face(ladder.top.x > 0f ? -90f : 90f, true, 0f);
             sailor.Pose("Run", stride, dt);
             Prompt = "W / S  上下     A / D  左右";
         }

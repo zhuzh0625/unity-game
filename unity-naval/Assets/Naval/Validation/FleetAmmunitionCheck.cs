@@ -48,6 +48,7 @@ namespace Galleon
                 int gun = ApproachWeatherGun();
                 var station = Ship.Rig.Guns[gun];
                 var muzzle = Ship.Rig.GunMuzzles[gun];
+                yield return HoldRouteCheck.FaceAfterApproach(game, station);
                 yield return UseKey();
                 Require(Crew.IsAiming, "ordinary broadside sight is active for the fuse test");
 
@@ -176,25 +177,68 @@ namespace Galleon
         {
             var stand = Ship.Rig.AmmoBoxStands[chest];
             yield return ReachSupplyPoint(Ship.transform.InverseTransformPoint(stand.position), walk);
+            yield return FaceTestAmmo(game, Ship, chest, cargo);
+            Require(Crew.Prompt.Contains("拿取" + CrewPlayer.AmmoName(cargo)),
+                $"crosshair on {cargo} in chest {chest} shows pickup: '{Crew.Prompt}'");
             yield return UseKey();
-            Require(Crew.StationName == "弹药箱" && Crew.Prompt.Contains("4 钩爪"),
-                $"E opens ammunition box {chest} on {type}, actual={Crew.StationName} hint={Crew.Prompt}");
-            var key = cargo switch
-            {
-                CannonAmmo.Powder => Key.Digit1,
-                CannonAmmo.Round => Key.Digit2,
-                CannonAmmo.Grape => Key.Digit3,
-                CannonAmmo.Grapple => Key.Digit4,
-                _ => throw new ArgumentOutOfRangeException(nameof(cargo))
-            };
-            yield return UseKey(key);
             yield return Frames(5);
             Require(Crew.CarriedAmmo == cargo && Crew.StationName.Length == 0 && Crew.Weapon == CrewWeapon.None,
-                $"keyboard selects {cargo} without drawing a personal weapon");
-            var prop = Crew.GetComponentsInChildren<Renderer>(true).Single(r => r.name == "Carry" + cargo);
-            Require(prop.enabled && prop.gameObject.activeInHierarchy, $"{cargo} has a visible hand prop");
-            var animation = Crew.GetComponentInChildren<Animation>(true);
-            Require(IsPose(animation, "Carry" + cargo + "Idle"), $"{cargo} uses its authored standing pose");
+                $"a single E takes {cargo} directly from the open chest");
+            string prop = "Carry" + cargo;
+            CheckFirstPersonProps(prop);
+            var physicalProp = CombatRig.GetComponentsInChildren<Renderer>(true).Single(r => r.name == prop);
+            Require(physicalProp.enabled && physicalProp.gameObject.activeInHierarchy && IsPose(CombatAnimation, prop + "Idle"),
+                $"{cargo} uses its authored standing pose and enables its corresponding world prop");
+        }
+
+        internal static IEnumerator FaceTestAmmo(NavalGame game, NavalShip vessel, int chest, CannonAmmo cargo)
+        {
+            yield return new WaitForEndOfFrame();
+            // A warp can carry the offset of the last work pose (especially the pump) to the crate.
+            // Let the first-person eye settle relative to the deck before targeting a small mesh.
+            var camera = game.MainCamera.transform;
+            var lastEye = vessel.transform.InverseTransformPoint(camera.position);
+            for (int i = 0; i < 8; i++)
+            {
+                game.Crew.Tick(default, Step);
+                yield return new WaitForEndOfFrame();
+                var nextEye = vessel.transform.InverseTransformPoint(camera.position);
+                if ((nextEye - lastEye).sqrMagnitude < .000001f) break;
+                lastEye = nextEye;
+            }
+            Physics.SyncTransforms();
+            var collider = vessel.Rig.AmmoContents[chest];
+            var mesh = collider.sharedMesh;
+            var triangles = mesh.triangles;
+            var positions = mesh.vertices;
+            var uvs = mesh.uv;
+            var eye = game.MainCamera.transform.position;
+            float bestArea = 0f;
+            Vector3 aim = default;
+            // Aim inside a visible triangle of the authored texture region, avoiding thin silhouette edges.
+            CannonAmmo Region(Vector2 uv) => uv.y < .61f ? CannonAmmo.None :
+                uv.x < .42f ? CannonAmmo.Powder : uv.x < .71f ? CannonAmmo.Grape :
+                uv.y < .81f ? CannonAmmo.Round : CannonAmmo.Grapple;
+            for (int i = 0; i < triangles.Length; i += 3)
+            {
+                int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+                if (Region((uvs[a] + uvs[b] + uvs[c]) / 3f) != cargo) continue;
+                var va = collider.transform.TransformPoint(positions[a]);
+                var vb = collider.transform.TransformPoint(positions[b]);
+                var vc = collider.transform.TransformPoint(positions[c]);
+                var center = (va + vb + vc) / 3f;
+                var direction = center - eye;
+                if (Mathf.Abs(Vector3.Dot(game.Crew.transform.up, direction.normalized)) >= Mathf.Sin(80f * Mathf.Deg2Rad)) continue;
+                float area = Mathf.Abs(Vector3.Dot(Vector3.Cross(vb - va, vc - va), direction.normalized)) / direction.sqrMagnitude;
+                if (area <= bestArea || !collider.Raycast(new Ray(eye, direction.normalized), out var hit, direction.magnitude + .015f) ||
+                    hit.triangleIndex != i / 3) continue;
+                bestArea = area;
+                aim = center;
+            }
+            if (bestArea == 0f) throw new InvalidOperationException($"No visible {cargo} triangle in {collider.name} from {eye}");
+            HoldRouteCheck.LookAt(game, aim);
+            yield return new WaitForEndOfFrame();
+            game.Crew.Tick(default, Step);
         }
 
         int SupplyBoxFor(int gun)
@@ -213,17 +257,22 @@ namespace Galleon
                 int before = Crew.Score.Points;
                 yield return CollectSupply(part, box, walk);
                 Require(Crew.Score.Points == before, "taking a supply earns no points");
-                if (walk && Array.IndexOf(Environment.GetCommandLineArgs(), "-ammo-pictures") >= 0)
-                    yield return PhotographGameCamera("carrying-" + part + "-" + type, withHud: true);
+                if (part != CannonAmmo.Powder || walk)
+                    yield return PhotographGameCamera("carrying-" + part + "-" + type, withHud: true,
+                        rendered: FirstPersonProp("Carry" + part),
+                        save: Array.IndexOf(Environment.GetCommandLineArgs(), "-ammo-pictures") >= 0);
                 yield return ReachSupplyPoint(TestGunFoot(gun), walk);
+                yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Guns[gun]);
                 yield return UseKey();
                 Require(Crew.StationName.EndsWith("舷炮") && Crew.CarriedAmmo == part && !Crew.IsAiming,
                     $"E starts timed insertion of {part} at gun {gun}; prompt={Crew.Prompt}");
+                Tick(new CrewCommand { Look = new Vector2(1250f, 0f) });
                 yield return Frames(CannonLoadFrames);
                 Require(Ship.GetGunLoad(gun) == part && Crew.CarriedAmmo == CannonAmmo.None && Crew.Score.Points == before + 20,
                     $"{part} consumed once at gun {gun} for exactly 20 points");
             }
             Require(Crew.IsAiming && Ship.IsLoaded(gun), "the completed cannon can be aimed and fired");
+            Require(!FirstPersonEquipmentRig.gameObject.activeInHierarchy, "first-person held equipment is hidden during cannon aiming");
             if (ammo is CannonAmmo.Grape or CannonAmmo.Grapple)
             {
                 yield return new WaitForEndOfFrame();
@@ -250,8 +299,25 @@ namespace Galleon
                 int gun = ApproachWeatherGun();
                 int chest = SupplyBoxFor(gun);
                 int initial = Crew.Score.Points;
+                var stand = Ship.Rig.AmmoBoxStands[chest];
+                Fixture(Ship.transform.InverseTransformPoint(stand.position));
+                yield return new WaitForEndOfFrame();
+                var eye = game.MainCamera.transform.position;
+                HoldRouteCheck.LookAt(game, eye + (eye - Ship.Rig.AmmoContents[chest].bounds.center));
+                yield return Frames(2);
+                Require(!Crew.Prompt.Contains("拿取"), "looking away from the crate has no pickup action");
+                yield return UseKey();
+                Require(Crew.CarriedAmmo == CannonAmmo.None, "pressing E with the crate behind takes no ammunition");
+                Leave();
+                yield return FaceTestAmmo(game, Ship, chest, CannonAmmo.None);
+                Require(!Crew.Prompt.Contains("拿取"), "the bare wood on the crate has no pickup prompt");
+                yield return UseKey();
+                Require(Crew.CarriedAmmo == CannonAmmo.None, "aiming at the crate itself cannot take ammunition");
+                Leave();
+                yield return CollectSupply(CannonAmmo.Grape, chest);
                 yield return CollectSupply(CannonAmmo.Round, chest);
                 MoveToTestGun(gun);
+                yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Guns[gun]);
                 yield return UseKey();
                 yield return Frames(CannonLoadFrames + 1);
                 Require(Ship.GetGunLoad(gun) == CannonAmmo.None && Crew.CarriedAmmo == CannonAmmo.Round &&
@@ -259,6 +325,7 @@ namespace Galleon
                 Leave();
                 yield return CollectSupply(CannonAmmo.Powder, chest);
                 MoveToTestGun(gun);
+                yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Guns[gun]);
                 Tick(new CrewCommand { UsePressed = true });
                 Crew.Tick(default, .44f);
                 Require(Crew.HoldProgress > .39f && Crew.HoldProgress < .55f && Ship.GetGunLoad(gun) == CannonAmmo.None,

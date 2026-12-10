@@ -28,7 +28,7 @@ namespace Galleon
             foreach (var foot in stops)
                 yield return WalkTo(game, foot, result);
 
-            crew.Tick(default, Step);
+            yield return FaceAfterApproach(game, ship.Rig.Pumps[0]);
             crew.Tick(new CrewCommand { UsePressed = true }, Step);
             bool dry = ship.Flooding.WaterLevel01 == 0 && ship.Flooding.ActiveLeaks == 0;
             result(dry && crew.StationName.Length == 0 && crew.Prompt.Contains("已排干"),
@@ -69,7 +69,7 @@ namespace Galleon
                     var outside = ship.Rig.LeakOutside[index];
                     result(flooding.Hit(outside.position, outside.forward) && flooding.ActiveLeaks == 1 && flooding.IsLeaking(index),
                         "Opened only the approached repair site", stand.name);
-                    Look(game, stand.forward, 28f);
+                    LookAt(game, ship.Rig.LeakInside[index].position);
                     yield return new WaitForEndOfFrame();
                     crew.Tick(default, Step);
                     result(Vector3.Distance(actual, stand.position) < .16f && crew.Prompt.Contains("E  修补船壳破口"),
@@ -83,18 +83,34 @@ namespace Galleon
             crossing.x = aisleX;
             yield return WalkTo(game, crossing, result);
             yield return WalkTo(game, start, result);
-            Look(game, initialLook, -Mathf.Asin(initialLook.y) * Mathf.Rad2Deg);
+            Look(game, initialLook);
             flooding.Pump(60);
             yield return new WaitForEndOfFrame();
             result(flooding.ActiveLeaks == 0 && flooding.WaterLevel01 == 0, "Finished repair route on dry deck", "");
         }
 
-        static void Look(NavalGame game, Vector3 forward, float pitch)
+        internal static IEnumerator FaceAfterApproach(NavalGame game, Transform target)
         {
-            var gaze = game.Pirate.transform.InverseTransformDirection(game.MainCamera.transform.forward);
+            // A fixture or station exit can move the player's eye before the camera's LateUpdate.
+            yield return new WaitForEndOfFrame();
+            LookAt(game, target.position);
+            yield return null;
+            game.Crew.Tick(default, Step);
+        }
+
+        internal static void LookAt(NavalGame game, Vector3 worldTarget)
+        {
+            Vector3 direction = worldTarget - game.MainCamera.transform.position;
+            Look(game, game.Crew.transform.InverseTransformDirection(direction.normalized));
+        }
+
+        static void Look(NavalGame game, Vector3 forward)
+        {
+            var gaze = game.Crew.transform.InverseTransformDirection(game.MainCamera.transform.forward);
             float currentYaw = Mathf.Atan2(gaze.x, gaze.z) * Mathf.Rad2Deg;
             float wantedYaw = Mathf.Atan2(forward.x, forward.z) * Mathf.Rad2Deg;
             float currentPitch = -Mathf.Asin(Mathf.Clamp(gaze.y, -1f, 1f)) * Mathf.Rad2Deg;
+            float pitch = -Mathf.Asin(Mathf.Clamp(forward.y, -1f, 1f)) * Mathf.Rad2Deg;
             game.Crew.Tick(new CrewCommand { Look = new Vector2(Mathf.DeltaAngle(currentYaw, wantedYaw) / .115f,
                 (currentPitch - pitch) / .10f) }, Step);
         }
@@ -111,7 +127,7 @@ namespace Galleon
                     result(Mathf.Abs(current.y-target.y)<.48f, "Walk reached " + target.ToString("F2"), "actual=" + current.ToString("F2"));
                     yield break;
                 }
-                var gaze = game.Pirate.transform.InverseTransformDirection(game.MainCamera.transform.forward);
+                var gaze = game.Crew.transform.InverseTransformDirection(game.MainCamera.transform.forward);
                 float yaw = Mathf.Atan2(gaze.x,gaze.z)*Mathf.Rad2Deg;
                 var move = Quaternion.Euler(0,-yaw,0) * Vector3.ClampMagnitude(delta / (2.24f*Step),1);
                 game.Crew.Tick(new CrewCommand { Move = new Vector2(move.x, move.z) }, Step);

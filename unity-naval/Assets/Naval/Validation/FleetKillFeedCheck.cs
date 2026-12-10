@@ -23,6 +23,17 @@ namespace Galleon
         Transform KillFeedPanel => KillFeedGameplay.Find("KillFeed");
         Transform KillFeedRow(int index) => KillFeedPanel.Find("KillRow" + index);
         TMP_Text KillFeedPart(int row, string part) => KillFeedRow(row).Find(part).GetComponent<TMP_Text>();
+        void CheckVisibleFeedNames(int row, string attacker, string victim)
+        {
+            foreach (var (part, expected) in new[] { ("Attacker", attacker), ("Victim", victim) })
+            {
+                var label = KillFeedPart(row, part);
+                label.ForceMeshUpdate();
+                Require(label.isActiveAndEnabled && !label.isTextTruncated && label.GetParsedText() == expected,
+                    $"kill row {row + 1} {part}: visible '{label.GetParsedText()}', expected '{expected}'");
+            }
+        }
+
         int ShownKills() => Enumerable.Range(0, 5).Count(i => KillFeedRow(i).gameObject.activeInHierarchy);
 
         IEnumerator RunKillFeed()
@@ -128,7 +139,8 @@ namespace Galleon
 
         IEnumerator CheckPistolKillFeed()
         {
-            yield return OpenDuelSetup();
+            game.Menu.DuelButton.Select();
+            yield return KeyTap(Key.Enter);
             var training = game.Menu.CombatButton;
             yield return HoldKeys(2);
             Require(game.IsInMenu && training.isActiveAndEnabled && training.IsInteractable(),
@@ -154,9 +166,9 @@ namespace Galleon
                 yield return ShootCombat(left, right, true, capture: false);
                 Require(left.Health == 0 && right.Health == 100 && ShownKills() == 1,
                     "the second live pistol hit killed one target and added exactly one record");
-                Require(KillFeedPart(0, "Attacker").text.Trim() == "你" &&
+                Require(KillFeedPart(0, "Attacker").text.Trim() == "玩家（船长）" &&
                     KillFeedPart(0, "Weapon").text.Contains("手枪") && KillFeedPart(0, "Victim").text.Contains(left.name),
-                    "training kill labels show 你, 手枪 and the struck dummy");
+                    "training kill labels show the player captain, pistol and the struck dummy");
                 Require(KillFeedColor(KillFeedPart(0, "Attacker"), KillFeedFriendly) &&
                     KillFeedColor(KillFeedPart(0, "Victim"), KillFeedEnemy), "player was blue and the training dummy was coral");
                 CheckKillFeedIcon(0, 0);
@@ -202,10 +214,10 @@ namespace Galleon
             CombatMouse();
             yield return new WaitForEndOfFrame();
             Require(target.Health == 0 && ShownKills() > 0 &&
-                KillFeedPart(0, "Attacker").text.Trim() == "你" &&
+                KillFeedPart(0, "Attacker").text.Trim() == "玩家（船长）" &&
                 KillFeedPart(0, "Weapon").text.Trim() == "砍刀" &&
                 KillFeedPart(0, "Victim").text.Trim() == target.name,
-                "a real cutlass strike placed 你 / 砍刀 / 右侧假人 in the newest row");
+                "a real cutlass strike placed 玩家（船长） / 砍刀 / 右侧假人 in the newest row");
             CheckKillFeedIcon(0, 1);
         }
 

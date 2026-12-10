@@ -58,13 +58,17 @@ namespace Galleon
                 yield return Frames(8);
                 yield return new WaitForEndOfFrame();
                 CheckSailorStanding(model, body, baked);
-                Require(SailorOnCamera(body) && !SailorDrawable(hammer), "third person shows the deckhand with the hammer hidden");
-                yield return Photograph("sailor-third-person-" + type);
+                CheckEmptyHandedView("empty-handed sailor");
+                yield return CheckFreeLook();
+                yield return Photograph("sailor-first-person-" + type);
 
+                yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Helm);
                 Enter("舵轮");
                 var helmBefore = SailorVertices(body, baked);
                 var handBefore = model.InverseTransformPoint(hand.position);
                 yield return Frames(10, new CrewCommand { Move = Vector2.right });
+                CheckCrewEye("steering the helm");
+                CheckEmptyHandedView("steering the helm");
                 var helmDelta = SailorVertexTravel(body, baked, helmBefore);
                 var handDelta = Vector3.Distance(handBefore, model.InverseTransformPoint(hand.position));
                 Require(Ship.Rudder > .2f && helmDelta > .012f && handDelta > .012f && !SailorDrawable(hammer),
@@ -83,8 +87,9 @@ namespace Galleon
                     walkDelta = Mathf.Max(walkDelta, SailorVertexTravel(body, baked, idle));
                 }
                 float travelled = Vector3.ProjectOnPlane(Crew.transform.localPosition - stand, Vector3.up).magnitude;
-                Require(travelled > .28f && walkDelta > .025f && SailorOnCamera(body),
-                    $"walking moves the player {travelled:F3} m and deforms the rendered R07 mesh {walkDelta:F3} m");
+                CheckCrewEye("walking on deck");
+                Require(travelled > .28f && walkDelta > .025f && !SailorDrawable(body),
+                    $"walking moves the player {travelled:F3} m and deforms the shadow-casting R07 mesh {walkDelta:F3} m");
                 yield return Frames(18);
                 stand = Crew.transform.localPosition;
                 idle = SailorVertices(body, baked);
@@ -98,14 +103,15 @@ namespace Galleon
                     !SailorDrawable(hammer), $"stopped player stays planted with a steady idle pose, skin drift={stoppedDelta:F3} m");
 
                 int gunIndex = ApproachWeatherGun();
+                yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Guns[gunIndex]);
                 yield return Frames(3);
-                Vector3 orbit = Ship.transform.InverseTransformDirection(game.MainCamera.transform.forward);
+                Vector3 priorHeading = Ship.transform.InverseTransformDirection(game.MainCamera.transform.forward);
                 yield return UseKey();
                 CheckGunView(Ship.Rig.Guns[gunIndex], 0f, 0f);
                 Require(!SailorDrawable(body) && !SailorDrawable(hammer), "gun first person hides the R07 body and tool");
                 yield return UseKey();
-                CheckOrbit(orbit);
-                Require(SailorOnCamera(body) && !SailorDrawable(hammer), "exiting the gun restores the same R07 body in third person");
+                CheckRestoredLook(priorHeading);
+                Require(!SailorDrawable(body) && !SailorDrawable(hammer), "exiting the gun keeps the original body and hammer out of view");
 
                 var water = Ship.Flooding;
                 yield return KeyTap(UnityEngine.InputSystem.Key.F6);
@@ -116,9 +122,11 @@ namespace Galleon
                 Enter("船壳破口");
                 yield return Frames(6);
                 float repairDelta = SailorVertexTravel(body, baked, repairBefore);
+                var heldHammer = FirstPersonProp("RepairHammer");
+                CheckCrewEye("repairing the hull");
                 Require(Crew.HoldProgress > .1f && water.IsLeaking(0) && repairDelta > .018f &&
-                    SailorOnCamera(body) && SailorOnCamera(hammer),
-                    $"repair animates the R07 skin {repairDelta:F3} m with its hammer on camera");
+                    !SailorDrawable(body) && !SailorDrawable(hammer) && heldHammer && SailorOnCamera(heldHammer),
+                    $"repair animates the R07 skin {repairDelta:F3} m and shows the first-person hammer");
                 float gripDistance = Vector3.Distance(hammer.transform.position, hand.position);
                 Vector3 hammerAt = model.InverseTransformPoint(hammer.transform.position);
                 Quaternion hammerFacing = Quaternion.Inverse(model.rotation) * hammer.transform.rotation;
@@ -128,22 +136,19 @@ namespace Galleon
                 gripDistance = Mathf.Max(gripDistance, Vector3.Distance(hammer.transform.position, hand.position));
                 Require(gripDistance < .14f && hammerTravel > .018f && hammerAngle > 3f,
                     $"repair hammer travels {hammerTravel:F3} m and rotates {hammerAngle:F1}°, grip={gripDistance:F3} m from right hand");
-                // Orbit to the working hand and capture the extended stroke inside the sail.
-                Tick(new CrewCommand { Look = new Vector2(-55f / .115f, 140f), Zoom = 4f });
-                yield return Frames(9);
-                yield return PhotographRepair(hammer);
+                yield return PhotographRepair(heldHammer);
                 yield return UseKey();
-                Require(water.IsLeaking(0) && !SailorDrawable(hammer), "cancelled repair leaves the breach open and hides the hammer");
+                Require(water.IsLeaking(0) && !SailorDrawable(heldHammer), "cancelled repair leaves the breach open and hides the first-person hammer");
                 foreach (int site in new[] { 0, Ship.Rig.LeakInside.Length - 1 })
                 {
                     yield return ApproachRepairSite(site);
                     Enter("船壳破口");
                     yield return Frames(HullRepairFrames);
-                    Require(!water.IsLeaking(site) && Crew.StationName.Length == 0 && !SailorDrawable(hammer),
+                    Require(!water.IsLeaking(site) && Crew.StationName.Length == 0 && !SailorDrawable(heldHammer),
                         $"completed repair {site} closes the breach and hides the hammer");
                 }
 
-                ApproachPump();
+                yield return ApproachPump();
                 yield return Frames(2);
                 var pumpBefore = SailorVertices(body, baked);
                 float level = water.WaterHeight;
@@ -157,6 +162,31 @@ namespace Galleon
             {
                 Destroy(baked);
             }
+        }
+
+        IEnumerator CheckFreeLook()
+        {
+            var camera = game.MainCamera.transform;
+            var hull = Ship.transform;
+            var eye = hull.InverseTransformPoint(camera.position);
+            var heading = Quaternion.Inverse(hull.rotation) * camera.rotation;
+            CheckCrewEye("stationary player");
+            foreach (float direction in new[] { 1f, -1f })
+            {
+                Tick(new CrewCommand { Look = new Vector2(420f * direction, 1750f * direction), Zoom = 12f * direction });
+                yield return new WaitForEndOfFrame();
+                Vector3 gaze = hull.InverseTransformDirection(camera.forward);
+                float yaw = Mathf.DeltaAngle(heading.eulerAngles.y, (Quaternion.Inverse(hull.rotation) * camera.rotation).eulerAngles.y);
+                Require(Vector3.Distance(eye, hull.InverseTransformPoint(camera.position)) < .035f &&
+                    gaze.y * direction > .94f && Mathf.Abs(yaw - (direction > 0f ? 48.3f : 0f)) < .2f,
+                    $"mouse look reaches {(direction > 0 ? "up" : "down")} in place, yaw change {yaw:F1}°, even while scrolling");
+            }
+            float initialPitch = -Mathf.Asin(Mathf.Clamp((heading * Vector3.forward).y, -1f, 1f)) * Mathf.Rad2Deg;
+            float pitch = -Mathf.Asin(Mathf.Clamp(hull.InverseTransformDirection(camera.forward).y, -1f, 1f)) * Mathf.Rad2Deg;
+            Tick(new CrewCommand { Look = new Vector2(0f, (pitch - initialPitch) / .10f) });
+            yield return new WaitForEndOfFrame();
+            Require(Quaternion.Angle(heading, Quaternion.Inverse(hull.rotation) * camera.rotation) < .2f,
+                "reversing mouse look restores the initial heading for deck movement");
         }
 
         Transform SailorBone(SkinnedMeshRenderer body, string label)
@@ -203,6 +233,13 @@ namespace Galleon
             renderer.gameObject.activeInHierarchy && renderer.enabled && !renderer.forceRenderingOff &&
             (game.MainCamera.cullingMask & (1 << renderer.gameObject.layer)) != 0 &&
             renderer.shadowCastingMode != ShadowCastingMode.ShadowsOnly;
+
+        void CheckEmptyHandedView(string context)
+        {
+            var renderers = Crew.GetComponentsInChildren<Renderer>(true);
+            Require(renderers.Length > 0 && !Array.Exists(renderers, SailorDrawable),
+                $"{context}: the game camera draws no local body, arms or equipment");
+        }
 
         bool SailorOnCamera(Renderer renderer) =>
             SailorDrawable(renderer) &&

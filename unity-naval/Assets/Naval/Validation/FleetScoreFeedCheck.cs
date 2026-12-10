@@ -103,7 +103,7 @@ namespace Galleon
                 "a home-ship AI going overboard generates one named suicide entry and costs one ticket");
             for (int i = 0; i < 41; i++) Crew.Tick(new CrewCommand { SuicideHeld = true }, .05f);
             Require(Crew.IsDead && game.FriendlyTickets == 148 && ShownKills() == 2 &&
-                KillFeedPart(0, "Attacker").text == "你" && KillFeedPart(0, "Weapon").text == "自杀" &&
+                KillFeedPart(0, "Attacker").text == "玩家（船长）" && KillFeedPart(0, "Weapon").text == "自杀" &&
                 Ship.EnemyCrewKills == 0, "holding R produces one player suicide with no enemy kill credit");
             yield return Photograph("home-ship-suicides");
             yield return KeyTap(Key.Escape);
@@ -114,7 +114,7 @@ namespace Galleon
                 "Return to Fleet in the 3v3 pause menu resets the live battle and restores the menu");
         }
 
-        IEnumerator StartFleetScoreRound()
+        IEnumerator StartFleetScoreRound(bool captain = true)
         {
             yield return new WaitForEndOfFrame();
             yield return null;
@@ -125,7 +125,7 @@ namespace Galleon
                 !game.Menu.StartButton.gameObject.activeInHierarchy && game.Ships.Count == 0,
                 "3v3 displays its own confirmation and hides the 1v1 start and combat test");
             Click(game.Menu.GetFleetShipButton(0));
-            Click(game.Menu.GetFleetRoleButton(true));
+            Click(game.Menu.GetFleetRoleButton(captain));
             Click(game.Menu.FleetStartButton);
             type = ShipType.Brigantine;
             Crew.ReadDeviceInput = false;
@@ -174,14 +174,14 @@ namespace Galleon
             victim.TakeWeaponDamage(lethal, Crew, CrewKillWeapon.Cutlass);
             victim.TakeWeaponDamage(lethal, Crew, CrewKillWeapon.Cutlass);
             Require(victim.Health == 0 && game.EnemyTickets == enemy - 1 && game.FriendlyTickets == friendly &&
-                ShownKills() == 1 && KillFeedPart(0, "Attacker").text == "你" &&
+                ShownKills() == 1 && KillFeedPart(0, "Attacker").text == "玩家（船长）" &&
                 KillFeedPart(0, "Weapon").text == "砍刀" && KillFeedPart(0, "Victim").text.Contains(victim.name),
                 "a kill from the player's own ship costs one enemy ticket and produces exactly one named feed row");
 
             var alliedVictim = LivingFleetMate(allies[0]);
             alliedVictim.TakeWeaponDamage(lethal, Crew, CrewKillWeapon.Cannon);
             alliedVictim.TakeWeaponDamage(lethal, Crew, CrewKillWeapon.Cannon);
-            Require(game.FriendlyTickets == --friendly && ShownKills() == 2 && KillFeedPart(0, "Attacker").text == "你" &&
+            Require(game.FriendlyTickets == --friendly && ShownKills() == 2 && KillFeedPart(0, "Attacker").text == "玩家（船长）" &&
                 KillFeedPart(0, "Victim").text.Contains(allies[0].FleetNumber + "号·" + alliedVictim.name) &&
                 KillFeedPart(0, "Weapon").text == "舷炮误杀",
                 "player killing another friendly ship's sailor is named once as friendly fire");

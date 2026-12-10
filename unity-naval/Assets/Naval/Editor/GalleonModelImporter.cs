@@ -11,7 +11,7 @@ using UnityEngine.Rendering;
 namespace Galleon.Editor
 {
     // Import once in the editor. Both ships then instantiate the same mesh assets.
-    [ScriptedImporter(10, "r13mesh")]
+    [ScriptedImporter(11, "r13mesh")]
     public sealed class GalleonModelImporter : ScriptedImporter
     {
         const string ShaderPath = "Assets/Naval/Shaders/GalleonSurface.shader";
@@ -93,6 +93,10 @@ namespace Galleon.Editor
                     var obstacle = part.AddComponent<BoxCollider>();
                     obstacle.center = mesh.bounds.center;
                     obstacle.size = mesh.bounds.size;
+                    // Keep crew movement on the solid box. Picking uses the visible contents and rim.
+                    var contents = part.AddComponent<MeshCollider>();
+                    contents.excludeLayers = ~0;
+                    contents.sharedMesh = mesh;
                 }
                 else if (name == "ClearGlazing" && ctx.assetPath == BrigantineModelPath)
                 {
@@ -167,8 +171,9 @@ namespace Galleon.Editor
             mesh.uv = uv;
             if (weather != null) mesh.uv2 = weather;
             mesh.SetTriangles(indices, 0);
-            // Surface damage samples triangle vertices in the player, including after a build.
-            if (!name.StartsWith("HULL_") && !name.StartsWith("INNER_") && !name.StartsWith("Collision_") && name != "TRANSOM_PLANKING")
+            // Hull damage reads vertices and ammunition picking reads the hit triangle's UVs.
+            if (!name.StartsWith("HULL_") && !name.StartsWith("INNER_") && !name.StartsWith("Collision_") &&
+                !name.StartsWith("AmmoBox_") && name != "TRANSOM_PLANKING")
                 mesh.UploadMeshData(true);
             return mesh;
         }

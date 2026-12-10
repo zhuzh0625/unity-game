@@ -22,7 +22,7 @@ namespace Galleon
             this.match = match;
             Member = member;
             Ship = member.AllegianceShip;
-            Name = member.name;
+            Name = match.CrewDisplayName(member);
             ShipName = Ship.IsFleetShip ? Ship.FleetNumber + "号·" + Ship.Definition.DisplayName : Ship.name;
         }
 

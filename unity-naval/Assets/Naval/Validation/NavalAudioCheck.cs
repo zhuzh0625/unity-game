@@ -355,12 +355,7 @@ namespace Galleon
             crew.transform.position = ship.transform.TransformPoint(foot);
             motor.enabled = true;
             for (int i = 0; i < 3; i++) { Tick(); yield return null; }
-            Vector3 current = ship.transform.InverseTransformDirection(game.MainCamera.transform.forward);
-            Vector3 toward = ship.transform.InverseTransformDirection(patch.position - crew.transform.position);
-            float fromYaw = Mathf.Atan2(current.x, current.z) * Mathf.Rad2Deg;
-            float toYaw = Mathf.Atan2(toward.x, toward.z) * Mathf.Rad2Deg;
-            float pitch = -Mathf.Asin(Mathf.Clamp(current.y, -1f, 1f)) * Mathf.Rad2Deg;
-            Tick(new CrewCommand { Look = new Vector2(Mathf.DeltaAngle(fromYaw, toYaw) / .115f, (pitch - 28f) / .10f) });
+            HoldRouteCheck.LookAt(game, patch.position);
             for (int i = 0; i < 5; i++) { Tick(); yield return null; }
             Tick(new CrewCommand { UsePressed = true });
             Require(crew.StationName == "船壳破口" && ship.Flooding.IsLeaking(index), "real use input occupied the active leak");

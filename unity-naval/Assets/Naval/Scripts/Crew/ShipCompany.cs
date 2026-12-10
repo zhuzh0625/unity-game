@@ -207,7 +207,7 @@ namespace Galleon
             // bearing or an opponent getting underway calls the captain back to the wheel.
             bool hold = !opposing || (hasSailed && ShotsFired > 0 && enemy.Anchored &&
                 delta.magnitude < 65f && Mathf.Abs(across) > .95f * delta.magnitude);
-            bool needsWheel = (deputy && Captain is CrewPlayer) || !hold || !ship.Anchored;
+            bool needsWheel = (deputy && Captain is CrewPlayer) || !hold || !ship.Anchored || ship.OrderedSailStep != 0;
             if (Time.time >= nextPlan)
             {
                 nextPlan = Time.time + .32f;
@@ -455,7 +455,7 @@ namespace Galleon
         {
             float distance = delta.magnitude;
             int sail = hold ? 0 : distance > 64f ? 2 : 1;
-            if (ship.SailStep != sail) ship.ChangeSail(sail - ship.SailStep);
+            ship.OrderSailStep(sail);
             if (!ship.Anchored) hasSailed = true;
             float bearing = Mathf.Atan2(delta.x, delta.z) * Mathf.Rad2Deg;
             if (hold) ship.SetHelm(0f);

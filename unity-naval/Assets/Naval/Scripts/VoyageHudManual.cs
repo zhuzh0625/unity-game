@@ -42,12 +42,13 @@ namespace Galleon
 
             ManualSection(34, 92, "移动与登船",
                 "WASD 移动或游泳，Shift 奔跑，空格跳跃。\n" +
-                "鼠标环顾，滚轮调整镜头距离。\n" +
-                "游到登船梯面，W / S 上下，A / D 左右。\n" +
+                "第一人称用鼠标环顾，自身只露出手持物。\n" +
+                "面朝登船梯游近抓梯，W / S 上下，A / D 左右。\n" +
                 "松开方向键停在梯上，移出梯面会下落。\n" +
                 "爬过舷缘登船。下梯时面向船内，按 S 后退。\n" +
-                "接舷并排后，从船中部朝相邻甲板移动翻舷。");
-            ManualSection(34, 322, "手持物品",
+                "接舷并排后，从船中部朝相邻甲板移动翻舷。\n" +
+                "阵亡后可环顾尸体，滚轮缩放。");
+            ManualSection(34, 338, "手持物品",
                 "1 手枪　 2 砍刀　 3 药剂\n" +
                 "再按同一数字键收起物品。\n" +
                 "手枪　右键举枪或放低，瞄准时可移动。\n" +
@@ -55,14 +56,15 @@ namespace Galleon
                 "砍刀　左键挥砍，按住可连续挥砍。\n" +
                 "药剂　左键喝药，1 秒后恢复 50 点生命。");
             ManualSection(486, 92, "船上岗位",
-                "E 接手或离岗。舵轮 A/D 转舵，W/S 调帆。\n" +
-                "弹药箱按 E，选 1 火药、2 圆弹、3 葡萄弹、4 钩爪。\n" +
+                "面朝舵轮等岗位按 E 接手，再按 E 离岗。\n" +
+                "A/D 转舵，W/S 调帆，帆、锚 1 秒后响应。\n" +
+                "对准箱内弹药按 E 直接拿取。\n" +
                 "舷炮先装火药，再取弹装入，每步按 E 用 1 秒。\n" +
-                "鼠标瞄准，左键发射，0.5 秒后出膛。钩爪射程 50 米。\n" +
+                "鼠标瞄准，左键开火。舷炮点火 0.5 秒后出膛。\n" +
                 "旋转炮射程 200 米，自动装填 10 秒。\n" +
-                "接舷后在绳端按 E 拆钩，需 10 秒。\n" +
+                "钩爪射程 50 米，接舷后在绳端按 E 拆钩 10 秒。\n" +
                 "在破口或舱底泵按 E 修补或排水。");
-            modeControls = ManualSection(486, 322, "本局操作", "");
+            modeControls = ManualSection(486, 338, "本局操作", "");
             ManualBackButton = MenuButton(manualPanel, "BackToPause", "返回", 17, CloseManual);
             ManualBackButton.navigation = new Navigation { mode = Navigation.Mode.None };
             manualPanel.gameObject.SetActive(false);
@@ -86,7 +88,6 @@ namespace Galleon
                     "蓝色为己方，红色为敌方。边缘箭头指向屏外。\n" +
                     "落水后有 20 秒可游向敌船或友船并登船。\n" +
                     "长按 R 满 2 秒自尽，松开取消。\n" +
-                    "阵亡后视角跟随尸体，可环顾、缩放。\n" +
                     "母船复活后可登船，船长阵亡时可由船员代舵。";
             }
             else if (game.IsCombatTest)

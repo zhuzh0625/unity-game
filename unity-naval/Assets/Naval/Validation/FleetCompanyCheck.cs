@@ -127,17 +127,19 @@ namespace Galleon
             while (!gunner && Time.timeAsDouble < deadline)
             {
                 // Between shots the entire watch can be walking to a box.
-                gunner = company.Mates.Where(m => m.Duty == CrewDuty.Gunner && m.AtPost && m.Job == Role.Gun)
+                gunner = company.Mates.Where(m => m.Duty == CrewDuty.Gunner && m.Health > 0 && m.AtPost && m.Job == Role.Gun &&
+                        (Ship.CanFire(m.JobIndex) || Ship.CanLoad(m.JobIndex, CannonAmmo.Powder) || Ship.CanLoad(m.JobIndex, CannonAmmo.Round)) &&
+                        company.TryAim(m.JobIndex, out _))
                     .OrderBy(m => available.Min(sailor => Vector3.Distance(sailor.transform.position, m.transform.position)))
                     .FirstOrDefault();
                 if (!gunner) yield return null;
             }
-            Require(gunner, "battery has a working gunner to relieve");
+            Require(gunner, "battery has a staffed cannon in arc that is ready or can be loaded for the relief drill");
             int gun = gunner.JobIndex;
             int previous = company.ShotsFiredByGun(gun);
             Note($"FIXTURE gunner {gunner.Slot} takes a controlled casualty at cannon {gun}, left loaded with a target in arc.");
             Ship.Load(gun);
-            Require(Ship.IsLoaded(gun) && company.TryAim(gun, out _), $"relief gun {gun} is ready");
+            Require(Ship.CanFire(gun) && company.TryAim(gun, out _), $"relief gun {gun} is ready");
             gunner.TakeDamage(CrewPlayer.MaxHealth);
             CrewMate replacement = null;
             for (int frame = 0; frame < 198 && gunner.Health == 0; frame++)
@@ -198,20 +200,25 @@ namespace Galleon
             int damageControl = Small ? 1 : 2;
             CompanyManifest(Ship, gunners, damageControl, Crew);
             CompanyManifest(enemy, gunners, damageControl, navyCaptain);
+            float enemyCourse = enemy.Course;
+            var safeBerth = enemy.SpawnCentre;
+            safeBerth.x = Ship.SpawnCentre.x + NavalShip.MaxShotRange + 100f;
+            enemy.PlaceAtSea(safeBerth, enemyCourse);
+            Note("FIXTURE separates the ships outside firing range for the helm checks. Both companies remain active.");
             Vector3 enemyStart = enemy.transform.position;
             var playerStart = Ship.transform.position;
             float heading = Ship.Course;
-            yield return null;
+            yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Helm);
             yield return KeyTap(Key.E);
             Require(Crew.StationName == "舵轮" && Ship.Anchored && Ship.SailStep == 0,
                 "player takes the wheel with anchor down and sail furled");
             yield return KeyTap(Key.Space);
             Require(Crew.StationName == "舵轮" && Ship.Anchored && Ship.SailStep == 0 && !Crew.IsJumping,
                 "Space leaves the anchored ship and occupied wheel unchanged");
-            yield return KeyTap(Key.W);
-            Require(!Ship.Anchored && Ship.SailStep == 1, "W weighs anchor and sets half sail");
-            yield return KeyTap(Key.W);
-            Require(!Ship.Anchored && Ship.SailStep == 2, "a second W sets full sail");
+            yield return CompanySailOrder(Key.W, 1);
+            yield return CompanySailOrder(Key.W, 2);
+            yield return WaitForAppliedSail(Ship, 1, "W weighs anchor and sets half sail");
+            yield return WaitForAppliedSail(Ship, 2, "a second W sets full sail");
             yield return HoldKeys(24, Key.D);
             float right = Ship.Rudder;
             yield return HoldKeys(24, Key.A);
@@ -236,21 +243,54 @@ namespace Galleon
                 $"wheelDistance={Vector3.Distance(navyCaptain.transform.position, helm.position):F2}m " +
                 $"sail={enemy.SailStep} course={enemy.Course:F1} displacement={HorizontalTravel(enemyStart, enemy.transform.position):F2}m");
             yield return Photograph("company-helm-" + type);
-            yield return KeyTap(Key.S);
-            Require(!Ship.Anchored && Ship.SailStep == 1, "S reefs to half sail and leaves the ship under way");
-            yield return KeyTap(Key.S);
-            Require(Ship.Anchored && Ship.SailStep == 0, "a second S furls sail and lowers anchor");
+            // Finish issuing both orders before waiting for the canvas to change.
+            yield return CompanySailOrder(Key.S, 1);
+            yield return CompanySailOrder(Key.S, 0);
+            yield return WaitForAppliedSail(Ship, 1, "S reefs to half sail and leaves the ship under way");
+            yield return WaitForAppliedSail(Ship, 0, "a second S furls sail and lowers anchor");
             yield return KeyTap(Key.E);
-            yield return HoldKeys(48);
-            Require(Crew.StationName.Length == 0 && Ship.Company.ActingCaptain == null &&
-                !Ship.Company.Mates.Any(mate => mate.Job == Role.Helm) && Ship.Anchored &&
-                Ship.SailStep == 0 && Mathf.Abs(Ship.Rudder) < .03f,
-                $"living pirate captain steps away and leaves the helm vacant at sail step {Ship.SailStep}");
+            bool HelmVacantAtAnchor() => Crew.Health > 0 && Crew.StationName.Length == 0 && !Ship.Company.ActingCaptain &&
+                !Ship.Company.Mates.Any(mate => mate.Job == Role.Helm) && Ship.Anchored && Ship.OrderedSailStep == 0;
+            int vacantFrames = 0;
+            while (vacantFrames < 48 && HelmVacantAtAnchor())
+            {
+                vacantFrames++;
+                yield return null;
+            }
+            var deputy = Ship.Company.ActingCaptain as CrewMate;
+            Require(vacantFrames == 48 && HelmVacantAtAnchor() && Mathf.Abs(Ship.Rudder) < .03f,
+                $"living pirate captain leaves the helm vacant at anchor: {vacantFrames} frames, health={Crew.Health}, " +
+                $"station={Crew.StationName}, deputy={deputy?.Slot}, sail={Ship.SailStep}/{Ship.OrderedSailStep}, rudder={Ship.Rudder:F2}");
+
+            Require(enemy.Company.ShotsFired == 0, "the helm authority window had no incoming shots");
+            enemy.PlaceAtSea(enemy.SpawnCentre, enemyCourse);
+            Note("FIXTURE restores the navy to its original combat berth for the independent live battery check.");
             for (int frame = 0; frame < 560 && enemy.Company.ShotsFired == 0 && !game.IsGameOver; frame++)
                 yield return null;
             Require(enemy.Company.ShotsFired > 0,
                 $"moving navy crew engages from a working battery, shots={enemy.Company.ShotsFired}");
             yield return Photograph("company-sea-battle-" + type);
+        }
+
+        IEnumerator CompanySailOrder(Key key, int step)
+        {
+            var captain = Crew;
+            var vessel = Ship;
+            Require(captain.IsAtHelm && captain.ReadDeviceInput && vessel.Company.CanSteer(captain) && !vessel.IsBoarding,
+                $"captain able to issue {key}: station={captain.StationName}, health={captain.Health}, boarding={vessel.IsBoarding}");
+            testKeyboard.MakeCurrent();
+            var button = testKeyboard[key];
+            Require(!button.isPressed, $"{key} released before the next press");
+            Keyboard(key);
+            yield return null;
+            Require(button.isPressed, $"test keyboard sampled {key} down; current={UnityEngine.InputSystem.Keyboard.current == testKeyboard}");
+            yield return null;
+            Keyboard();
+            yield return null;
+            Require(!button.isPressed && vessel.OrderedSailStep == step,
+                $"{key} queued sail step {step} and released: ordered={vessel.OrderedSailStep}, " +
+                $"station={captain.StationName}, health={captain.Health}, boarding={vessel.IsBoarding}, " +
+                $"test keyboard current={UnityEngine.InputSystem.Keyboard.current == testKeyboard}");
         }
 
         static float HorizontalTravel(Vector3 before, Vector3 after) =>
@@ -443,6 +483,7 @@ namespace Galleon
             var company = Ship.Company;
             Crew.ReadDeviceInput = false;
             int gun = ApproachWeatherGun();
+            yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Guns[gun]);
             Crew.ReadDeviceInput = true;
             for (int frame = 0; frame < 360 && !company.Mates.Any(m => m.Job == Role.Gun && m.JobIndex == gun && m.AtPost); frame++)
                 yield return null;
@@ -489,7 +530,7 @@ namespace Galleon
                     Require(!flooding.IsLeaking(index), $"captain seals breach {index}");
                 }
                 Crew.ReadDeviceInput = false;
-                ApproachPump();
+                yield return ApproachPump();
                 Crew.ReadDeviceInput = true;
                 yield return KeyTap(Key.E);
                 Require(Crew.StationName == "舱底泵" && flooding.WaterLevel01 > 0f, "captain can operate the pump with residual water");
@@ -534,10 +575,12 @@ namespace Galleon
                 Require(!offeredRope && Crew.StationName != "帆索" && Crew.StationName != "锚索",
                     $"E near former rigging point {point:F2} offers no independent rope station");
                 yield return KeyTap(Key.W);
-                Require(Ship.Anchored && Ship.SailStep == 0, $"W away from the wheel cannot weigh anchor at {point:F2}");
+                Require(Ship.Anchored && Ship.SailStep == 0 && Ship.OrderedSailStep == 0,
+                    $"W away from the wheel cannot order sail or weigh anchor at {point:F2}");
                 yield return KeyTap(Key.S);
                 yield return KeyTap(Key.Space);
-                Require(Ship.Anchored && Ship.SailStep == 0, $"former rigging leaves anchor and canvas unchanged at {point:F2}");
+                Require(Ship.Anchored && Ship.SailStep == 0 && Ship.OrderedSailStep == 0,
+                    $"former rigging leaves anchor and canvas unchanged at {point:F2}");
                 if (Crew.StationName.Length > 0) yield return KeyTap(Key.E);
                 for (int frame = 0; frame < 38 && Crew.IsJumping; frame++) yield return null;
             }
@@ -579,7 +622,8 @@ namespace Galleon
             string scenario = replaceDeputy ? "replacement handover" : "first handover";
             CompanyPlaceHelmTarget(NavalShip.MaxShotRange + 100f, 55f);
             yield return CompanyPlayerTakesWheel();
-            for (int step = 0; step < 2 && !vessel.Anchored; step++) yield return KeyTap(Key.S);
+            for (int step = 0; step < 2 && vessel.OrderedSailStep > 0; step++) yield return KeyTap(Key.S);
+            yield return WaitForAppliedSail(vessel, 0, $"captain furls sail before {scenario}");
             for (int frame = 0; frame < 70 && (vessel.Speed > .02f || Mathf.Abs(vessel.Rudder) > .02f); frame++)
                 yield return null;
             Require(vessel.Anchored && vessel.Speed <= .02f && Mathf.Abs(vessel.Rudder) <= .02f &&
@@ -608,7 +652,8 @@ namespace Galleon
             var onWatch = first;
             if (replaceDeputy)
             {
-                while (captain.IsDead && Time.timeAsDouble < controlDeadline && vessel.Rudder < .28f) yield return null;
+                while (captain.IsDead && Time.timeAsDouble < controlDeadline && (vessel.Rudder < .28f || vessel.Anchored))
+                    yield return null;
                 Require(captain.IsDead && AtWheel(first) && vessel.Rudder >= .28f && !vessel.Anchored,
                     $"first deputy is actively steering before the second casualty, rudder={vessel.Rudder:F2} sail={vessel.SailStep}");
                 double deputyCasualtyAt = Time.timeAsDouble;
@@ -619,7 +664,7 @@ namespace Galleon
                 yield return CompanyDeputyWalksToWheel(onWatch, helmStatus, deputyCasualtyAt, controlDeadline);
             }
 
-            double manoeuvreDeadline = Math.Min(controlDeadline, Time.timeAsDouble + 3);
+            double manoeuvreDeadline = Math.Min(controlDeadline, Time.timeAsDouble + NavalShip.SailOrderDelay + 3);
             bool FullSailTurn() => !vessel.Anchored && vessel.SailStep == 2 && canvas.localScale.y > .90f &&
                 vessel.Speed > .65f && vessel.Rudder > .36f && Mathf.DeltaAngle(startingCourse, vessel.Course) > 2f &&
                 Quaternion.Angle(wheel.localRotation, neutralWheel) > 20f;
@@ -640,7 +685,7 @@ namespace Galleon
                 float closeCourse = vessel.Course;
                 float rightmostTurn = 0f;
                 bool turnedLeft = false;
-                manoeuvreDeadline = Math.Min(controlDeadline, Time.timeAsDouble + 3);
+                manoeuvreDeadline = Math.Min(controlDeadline, Time.timeAsDouble + NavalShip.SailOrderDelay + 3);
                 while (captain.IsDead && Time.timeAsDouble < manoeuvreDeadline && !turnedLeft)
                 {
                     float change = Mathf.DeltaAngle(closeCourse, vessel.Course);
@@ -673,10 +718,11 @@ namespace Galleon
             Require(company.CanSteer(captain) && !company.ActingCaptain && !company.CanSteer(onWatch),
                 "the respawned captain holds sole helm authority");
             yield return CompanyPlayerTakesWheel();
-            bool reef = vessel.SailStep == 2;
-            int commandedSail = vessel.SailStep + (reef ? -1 : 1);
+            bool reef = vessel.OrderedSailStep == 2;
+            int commandedSail = vessel.OrderedSailStep + (reef ? -1 : 1);
             yield return KeyTap(reef ? Key.S : Key.W);
             yield return HoldKeys(22, Key.A);
+            yield return WaitForAppliedSail(vessel, commandedSail, "the returning captain's sail order takes effect");
             Require(captain.IsAtHelm && vessel.SailStep == commandedSail && vessel.Rudder < -.27f &&
                 helmStatus.text == "船长 · 正在掌舵" && !company.Mates.Any(AtWheel),
                 $"normal captain input controls canvas and left rudder again, sail={vessel.SailStep} rudder={vessel.Rudder:F2}");
@@ -689,6 +735,7 @@ namespace Galleon
             {
                 Crew.ReadDeviceInput = false;
                 Fixture(Ship.Definition.Data.spawn.position);
+                yield return HoldRouteCheck.FaceAfterApproach(game, Ship.Rig.Helm);
                 Crew.ReadDeviceInput = true;
                 yield return HoldKeys(4);
                 yield return KeyTap(Key.E);
@@ -756,6 +803,7 @@ namespace Galleon
             Crew.ReadDeviceInput = true;
             for (int frame = 0; frame < 28 && !Crew.IsSwimming; frame++) yield return null;
             Require(Crew.IsSwimming && Crew.transform.parent != hull, "player enters the sea outside the enemy ship");
+            yield return FaceLadder(enemy, ladder);
             for (int frame = 0; frame < 65 && Crew.IsSwimming; frame++)
                 yield return HoldKeys(1, TowardKey(Vector3.ProjectOnPlane(hull.TransformPoint(ladder.bottom) - Crew.transform.position, Vector3.up)));
             Require(Crew.IsClimbing && Crew.transform.parent == hull, "swimming into the enemy ladder grips and binds to the enemy hull");
@@ -772,9 +820,10 @@ namespace Galleon
             Require(CrewStationFit.TryGetPose(enemy, Role.Gun, gunIndex, enemy.Rig.Guns[gunIndex],
                 Crew.transform.position, out var gunFoot, out _), "enemy gun has an authored stance");
             var gunStand = hull.InverseTransformPoint(gunFoot);
-            for (int frame = 0; frame < 45 && !Crew.Prompt.Contains("右舷炮"); frame++)
+            for (int frame = 0; frame < 45 && HorizontalTravel(hull.InverseTransformPoint(Crew.transform.position), gunStand) > .25f; frame++)
                 yield return HoldKeys(1, TowardKey(Vector3.ProjectOnPlane(hull.TransformPoint(gunStand) - Crew.transform.position, Vector3.up)));
             yield return HoldKeys(1);
+            yield return HoldRouteCheck.FaceAfterApproach(game, enemy.Rig.Guns[gunIndex]);
             yield return KeyTap(Key.E);
             Require(Crew.IsAiming && Crew.transform.parent == hull, "boarded pirate may work a non-helm station aboard the enemy");
             yield return KeyTap(Key.E);
@@ -785,19 +834,23 @@ namespace Galleon
             motor.enabled = true;
             Physics.SyncTransforms();
             yield return HoldKeys(4);
+            yield return HoldRouteCheck.FaceAfterApproach(game, enemy.Rig.Helm);
             Require(Crew.Prompt.Contains("舵轮仅限本船船长") && !enemy.Company.CanSteer(Crew),
                 $"enemy helm offers captain-only prompt to boarder, shown={Crew.Prompt}");
             int sail = enemy.SailStep;
+            int orderedSail = enemy.OrderedSailStep;
             bool anchor = enemy.Anchored;
             yield return KeyTap(Key.E);
             Require(Crew.StationName.Length == 0 && Crew.Prompt.Contains("舵轮仅限本船船长"),
                 "enemy helm rejects E from a boarded pirate captain");
             yield return Photograph("company-enemy-helm-denied-" + type);
             yield return KeyTap(Key.W);
-            Require(enemy.Anchored == anchor && enemy.SailStep == sail, "boarder cannot increase the opposing ship's sail or weigh anchor");
+            Require(enemy.Anchored == anchor && enemy.SailStep == sail && enemy.OrderedSailStep == orderedSail,
+                "boarder cannot increase the opposing ship's sail or weigh anchor");
             yield return KeyTap(Key.S);
             yield return KeyTap(Key.Space);
-            Require(Crew.StationName.Length == 0 && enemy.Anchored == anchor && enemy.SailStep == sail,
+            Require(Crew.StationName.Length == 0 && enemy.Anchored == anchor && enemy.SailStep == sail &&
+                enemy.OrderedSailStep == orderedSail,
                 "boarder cannot set the opposing helm's sail or anchor");
         }
 

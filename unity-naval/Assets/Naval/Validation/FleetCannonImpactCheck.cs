@@ -111,6 +111,7 @@ namespace Galleon
             var source = game.Navy;
             vessel.enabled = source.enabled = false;
             Crew.ReadDeviceInput = false;
+            yield return HoldRouteCheck.FaceAfterApproach(game, vessel.Rig.Helm);
             Crew.Tick(new CrewCommand { UsePressed = true }, Step);
             for (int i = 0; i < 16; i++) Crew.Tick(default, Step);
             Require(Crew.IsAtHelm, $"{example}: player used the helm ({Crew.Prompt})");

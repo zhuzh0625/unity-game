@@ -15,7 +15,6 @@ namespace Galleon
         public bool UsePressed;
         public bool FirePressed;
         public CrewWeapon WeaponKey;
-        public CannonAmmo SupplyKey;
         public bool AimPressed, AttackPressed, AttackHeld;
         public bool JumpPressed;
         public bool SuicideHeld;
@@ -35,10 +34,9 @@ namespace Galleon
                     Axis(keys.dKey.isPressed || keys.rightArrowKey.isPressed, keys.aKey.isPressed || keys.leftArrowKey.isPressed),
                     Axis(keys.wKey.isPressed || keys.upArrowKey.isPressed, keys.sKey.isPressed || keys.downArrowKey.isPressed));
                 value.UsePressed = keys.eKey.wasPressedThisFrame;
-                if (keys.digit1Key.wasPressedThisFrame || keys.numpad1Key.wasPressedThisFrame) value.SupplyKey = CannonAmmo.Powder;
-                else if (keys.digit2Key.wasPressedThisFrame || keys.numpad2Key.wasPressedThisFrame) value.SupplyKey = CannonAmmo.Round;
-                else if (keys.digit3Key.wasPressedThisFrame || keys.numpad3Key.wasPressedThisFrame) value.SupplyKey = CannonAmmo.Grape;
-                else if (keys.digit4Key.wasPressedThisFrame || keys.numpad4Key.wasPressedThisFrame) value.SupplyKey = CannonAmmo.Grapple;
+                if (keys.digit1Key.wasPressedThisFrame || keys.numpad1Key.wasPressedThisFrame) value.WeaponKey = CrewWeapon.Pistol;
+                else if (keys.digit2Key.wasPressedThisFrame || keys.numpad2Key.wasPressedThisFrame) value.WeaponKey = CrewWeapon.Cutlass;
+                else if (keys.digit3Key.wasPressedThisFrame || keys.numpad3Key.wasPressedThisFrame) value.WeaponKey = CrewWeapon.Medicine;
                 value.JumpPressed = keys.spaceKey.wasPressedThisFrame;
                 value.SuicideHeld = keys.rKey.isPressed;
                 value.Sprint = keys.leftShiftKey.isPressed || keys.rightShiftKey.isPressed;
@@ -58,10 +56,9 @@ namespace Galleon
             value.UsePressed = Input.GetKeyDown(KeyCode.E);
             value.JumpPressed = Input.GetKeyDown(KeyCode.Space);
             value.SuicideHeld = Input.GetKey(KeyCode.R);
-            if (Input.GetKeyDown(KeyCode.Alpha1) || Input.GetKeyDown(KeyCode.Keypad1)) value.SupplyKey = CannonAmmo.Powder;
-            else if (Input.GetKeyDown(KeyCode.Alpha2) || Input.GetKeyDown(KeyCode.Keypad2)) value.SupplyKey = CannonAmmo.Round;
-            else if (Input.GetKeyDown(KeyCode.Alpha3) || Input.GetKeyDown(KeyCode.Keypad3)) value.SupplyKey = CannonAmmo.Grape;
-            else if (Input.GetKeyDown(KeyCode.Alpha4) || Input.GetKeyDown(KeyCode.Keypad4)) value.SupplyKey = CannonAmmo.Grapple;
+            if (Input.GetKeyDown(KeyCode.Alpha1) || Input.GetKeyDown(KeyCode.Keypad1)) value.WeaponKey = CrewWeapon.Pistol;
+            else if (Input.GetKeyDown(KeyCode.Alpha2) || Input.GetKeyDown(KeyCode.Keypad2)) value.WeaponKey = CrewWeapon.Cutlass;
+            else if (Input.GetKeyDown(KeyCode.Alpha3) || Input.GetKeyDown(KeyCode.Keypad3)) value.WeaponKey = CrewWeapon.Medicine;
             value.AimPressed = Input.GetMouseButtonDown(1);
             value.AttackPressed = Input.GetMouseButtonDown(0);
             value.AttackHeld = Input.GetMouseButton(0);
@@ -69,13 +66,6 @@ namespace Galleon
             value.SailChange = Axis(Input.GetKeyDown(KeyCode.W), Input.GetKeyDown(KeyCode.S));
             value.Zoom = Input.mouseScrollDelta.y;
 #endif
-            value.WeaponKey = value.SupplyKey switch
-            {
-                CannonAmmo.Powder => CrewWeapon.Pistol,
-                CannonAmmo.Round => CrewWeapon.Cutlass,
-                CannonAmmo.Grape => CrewWeapon.Medicine,
-                _ => CrewWeapon.None
-            };
             value.FirePressed = value.AttackPressed || value.JumpPressed;
             return value;
         }

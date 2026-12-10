@@ -62,7 +62,7 @@ namespace Galleon
                 var selected = Ship.Rig.Guns[index];
                 var direction = GrappleLane(target, index, 34f);
                 Require(LoadHook(Ship, index), "gun receives powder then a hook");
-                ApproachGun(selected);
+                yield return ApproachGun(selected);
                 yield return UseKey(Key.E);
                 Require(Crew.IsAiming, "E enters the ordinary gun sight");
                 var angles = GunTestAngles(selected, direction);

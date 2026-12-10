@@ -33,15 +33,29 @@ namespace Galleon
             return "已装火药 · 到弹药箱取弹";
         }
 
+        bool TryAimSupply(int index, out CannonAmmo item)
+        {
+            item = CannonAmmo.None;
+            var ray = new Ray(EyePosition, LookRotation * Vector3.forward);
+            // Each visible ammo mesh has its own tile in the shared AmmoCrate_Color atlas.
+            // The nearest triangle can also be the wooden rim, partitions, or bottom.
+            if (!ship.Rig.AmmoContents[index].Raycast(ray, out var hit, Mathf.Infinity)) return false;
+            var uv = hit.textureCoord;
+            if (uv.y < .61f) return false;
+            const int surroundings = WorldMask & ~(1 << GalleonRig.CrewObstacleLayer);
+            if (Physics.Raycast(ray, hit.distance, surroundings, QueryTriggerInteraction.Ignore)) return false;
+            if (uv.x < .42f) item = CannonAmmo.Powder;
+            else if (uv.x < .71f) item = CannonAmmo.Grape;
+            else if (uv.y < .81f) item = CannonAmmo.Round;
+            else item = CannonAmmo.Grapple;
+            return true;
+        }
+
         void TakeSupply(CannonAmmo item)
         {
-            if (item is CannonAmmo.Powder or CannonAmmo.Round or CannonAmmo.Grape or CannonAmmo.Grapple)
-            {
-                CarriedAmmo = item;
-                FinishWork("已取" + AmmoName(item) + "，前往舷炮");
-                return;
-            }
-            Prompt = "1 火药    2 圆弹    3 葡萄弹    4 钩爪    E 离开";
+            SetWeapon(CrewWeapon.None);
+            CarriedAmmo = item;
+            Prompt = "已取" + AmmoName(item) + "，前往舷炮";
         }
 
         void OperateBroadside(CrewCommand command, float dt, float elapsed)

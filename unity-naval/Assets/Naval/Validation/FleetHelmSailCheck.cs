@@ -12,6 +12,11 @@ namespace Galleon
         public static void BeginHelmSail(NavalGame session, string directory)
         {
             var check = session.gameObject.AddComponent<FleetCheck>();
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-helm-grip-check") >= 0)
+            {
+                check.StartCheck(session, directory, "helm-grip-check", "Brigantine helm grip", check.RunHelmGrip());
+                return;
+            }
             check.StartCheck(session, directory, "helm-sail-check", "Helm sail and anchor", check.RunHelmSail());
         }
 
@@ -31,6 +36,7 @@ namespace Galleon
                 using (new AcceptanceCompanyFixture(Ship, game.Navy))
                     yield return CheckHelmSailVoyage();
                 game.ReturnToMenu();
+                yield return new WaitForEndOfFrame();
                 yield return null;
             }
             yield return CheckNavySailOrders();
@@ -77,9 +83,9 @@ namespace Galleon
             CheckHelmSailState(0, "fresh voyage");
             CheckHelmCanvas(sails, .12f);
             Require(Ship.Speed < .01f, $"fresh voyage speed is {Ship.Speed:F2} m/s");
-            yield return KeyTap(Key.E);
-            yield return new WaitForEndOfFrame();
-            Require(Crew.IsAtHelm && Crew.StationName == "舵轮", "keyboard E took the wheel from the normal spawn");
+            yield return TakeWheelFromSide();
+            var helmFoot = CrewOnShip;
+            var helmEye = Ship.transform.InverseTransformPoint(game.MainCamera.transform.position);
             CheckHelmSailHint(0);
 
             yield return KeyTap(Key.S);
@@ -89,7 +95,10 @@ namespace Galleon
             Require(Crew.IsAtHelm && !Crew.IsJumping && HorizontalTravel(start, Ship.transform.position) < .10f,
                 "Space neither jumped nor moved the stopped ship");
 
-            yield return HoldKeys(34, Key.W);
+            Keyboard(Key.W);
+            yield return null;
+            yield return ObserveSailDelay(Time.timeAsDouble, 0, 1, sails, start);
+            yield return HoldKeys(33, Key.W);
             yield return new WaitForEndOfFrame();
             CheckHelmSailState(1, "holding the first W changed exactly one step");
             CheckHelmSailHint(1);
@@ -100,7 +109,9 @@ namespace Galleon
             yield return HoldKeys(2);
 
             yield return KeyTap(Key.W);
-            yield return HoldKeys(21);
+            yield return new WaitForEndOfFrame();
+            CheckHelmSailHint(1, 2);
+            yield return HoldKeys(38);
             yield return new WaitForEndOfFrame();
             CheckHelmSailState(2, "a second W raised full sail");
             CheckHelmSailHint(2);
@@ -123,12 +134,18 @@ namespace Galleon
             yield return new WaitForEndOfFrame();
             CheckHelmSailState(2, "A/D steering preserved full sail and raised anchor");
 
-            yield return HoldKeys(21, Key.S);
+            Keyboard(Key.S);
+            yield return null;
+            yield return ObserveSailDelay(Time.timeAsDouble, 2, 1, sails, start);
+            yield return HoldKeys(18, Key.S);
             yield return new WaitForEndOfFrame();
             CheckHelmSailState(1, "holding the first S reefed only one step without anchoring");
             CheckHelmCanvas(sails, .56f);
             yield return HoldKeys(2);
-            yield return KeyTap(Key.S);
+            Keyboard(Key.S);
+            yield return null;
+            yield return ObserveSailDelay(Time.timeAsDouble, 1, 0, sails, start);
+            yield return HoldKeys(1);
             yield return new WaitForEndOfFrame();
             CheckHelmSailState(0, "a second S stowed the sails and dropped anchor");
             float brakingSpeed = Ship.Speed;
@@ -145,13 +162,28 @@ namespace Galleon
             yield return new WaitForEndOfFrame();
             CheckHelmSailHint(0);
 
-            yield return KeyTap(Key.W);
+            Keyboard(Key.W);
+            yield return null;
+            double firstOrder = Time.timeAsDouble;
+            yield return new WaitForEndOfFrame();
+            CheckHelmSailHint(0, 1);
+            yield return HoldKeys(6);
+            Keyboard(Key.S);
+            yield return null;
+            double secondOrder = Time.timeAsDouble;
+            yield return new WaitForEndOfFrame();
+            CheckHelmSailHint(0, 0);
+            yield return HoldKeys(1);
             yield return KeyTap(Key.E);
             yield return new WaitForEndOfFrame();
             Require(!Crew.IsAtHelm && Crew.StationName.Length == 0, "keyboard E left the helm");
             var prompt = game.transform.Find("航海界面/航行界面/操作提示/当前操作").GetComponent<TMP_Text>();
-            Require(!prompt.isActiveAndEnabled || !prompt.text.Contains("W 加速"), "leaving the helm cleared the fixed wheel controls");
-            CheckHelmSailState(1, "leaving the helm kept half sail and raised anchor");
+            string remaining = prompt.isActiveAndEnabled ? prompt.GetParsedText() : "";
+            Require(!remaining.Contains("A/D 转舵") && !remaining.Contains("W 加速") && !remaining.Contains("S 减速") &&
+                !remaining.Contains("E 离开"), $"leaving the helm cleared its controls, remaining HUD='{remaining}'");
+            CheckHelmPosition(helmFoot, helmEye, "released");
+            yield return ObserveSailDelay(firstOrder, 0, 1, sails, stop);
+            yield return ObserveSailDelay(secondOrder, 1, 0, null, stop);
             // Take a side step to clear the wheel pedestal, then walk forward with the former sail key.
             yield return HoldKeys(5, Key.D);
             yield return HoldKeys(2);
@@ -161,7 +193,89 @@ namespace Galleon
             yield return new WaitForEndOfFrame();
             Require(!Crew.IsSwimming && HorizontalTravel(foot, CrewOnShip) > .12f,
                 $"off-helm W walked {HorizontalTravel(foot, CrewOnShip):F2} m on deck");
-            CheckHelmSailState(1, "off-helm W left the sailing state unchanged");
+            yield return new WaitForSeconds(1f);
+            CheckHelmSailState(0, "W after leaving the helm only walks and cannot weigh anchor");
+        }
+
+        IEnumerator TakeWheelFromSide()
+        {
+            // The sloop spawns to starboard of its wheel. On the brigantine, step to port first.
+            if (!Small) yield return HoldKeys(3, Key.A);
+            yield return HoldKeys(4);
+            var hull = Ship.transform;
+            var camera = game.MainCamera;
+            yield return new WaitForEndOfFrame();
+            var label = game.transform.Find("航海界面/航行界面/操作提示/当前操作").GetComponent<TMP_Text>();
+            Vector3 helmPosition = Ship.Rig.Helm.position;
+            HoldRouteCheck.LookAt(game, camera.transform.position * 2f - helmPosition);
+            yield return HoldKeys(2);
+            yield return new WaitForEndOfFrame();
+            string awayHint = label.isActiveAndEnabled ? label.GetParsedText() : "";
+            Require(!Crew.Prompt.Contains("掌舵") && !awayHint.Contains("掌舵"),
+                $"facing away at the helm hides the action in gameplay and HUD: '{Crew.Prompt}' / '{awayHint}'");
+            yield return KeyTap(Key.E);
+            Require(!Crew.IsAtHelm && Crew.StationName.Length == 0, "E facing away leaves the nearby helm free");
+            HoldRouteCheck.LookAt(game, Ship.Rig.Helm.position - hull.right * .1f);
+            yield return HoldKeys(2);
+            yield return new WaitForEndOfFrame();
+            Vector3 foot = CrewOnShip, eye = hull.InverseTransformPoint(camera.transform.position);
+            Vector3 heading = hull.InverseTransformDirection(camera.transform.forward);
+            Vector3 wheel = camera.WorldToViewportPoint(Ship.Rig.transform.Find("Wheel").position);
+            string prompt = label.isActiveAndEnabled ? label.GetParsedText() : "";
+            Require((Small ? foot.x : -foot.x) > .20f && wheel.z > 0f && wheel.x > 0f && wheel.x < 1f && wheel.y > 0f && wheel.y < 1f &&
+                (Small || wheel.x > .5f), $"approached the visible wheel from {foot:F2}, wheel viewport={wheel:F2}, heading={heading:F2}");
+            Require(Crew.Prompt.Contains("掌舵") && prompt.Contains("E") && prompt.Contains("掌舵"),
+                $"before E: foot={foot:F2} gameplay prompt='{Crew.Prompt}', visible HUD='{prompt}'");
+            yield return KeyTap(Key.E);
+            yield return new WaitForEndOfFrame();
+            Require(Crew.IsAtHelm && Crew.StationName == "舵轮", $"E took the requested wheel, actual station='{Crew.StationName}'");
+            float angle = Vector3.Angle(heading, hull.InverseTransformDirection(camera.transform.forward));
+            Require(angle < .25f, $"E preserved the captain's yaw and pitch, angle change {angle:F3} degrees");
+            CheckHelmPosition(foot, eye, "entered");
+            if (game.IsFleetBattle) yield return PhotographGameCamera("3v3-helm-port-in-place", withHud: true);
+            HoldRouteCheck.LookAt(game, camera.transform.position - hull.forward * 10f);
+            yield return HoldKeys(8, Key.D);
+            yield return new WaitForEndOfFrame();
+            string workingHint = label.isActiveAndEnabled ? label.GetParsedText() : "";
+            Require(Vector3.Angle(hull.forward, camera.transform.forward) > 150f && Crew.IsAtHelm &&
+                Ship.Rudder > .05f && workingHint.Contains("A/D 转舵"),
+                $"looking astern keeps the occupied helm, active D input and HUD; rudder={Ship.Rudder:F2}, hint='{workingHint}'");
+            HoldRouteCheck.LookAt(game, camera.transform.position + hull.forward * 10f);
+            yield return HoldKeys(10);
+            yield return new WaitForEndOfFrame();
+            Require(Vector3.Angle(hull.forward, camera.transform.forward) < .5f,
+                "captain can look forward over the bow from the side of the wheel");
+            CheckHelmPosition(foot, eye, "after free look");
+        }
+
+        void CheckHelmPosition(Vector3 foot, Vector3 eye, string action)
+        {
+            var eyeOnDeck = Ship.transform.InverseTransformPoint(game.MainCamera.transform.position);
+            Require(Vector3.Distance(CrewOnShip, foot) < .035f && Vector3.Distance(eyeOnDeck, eye) < .035f,
+                $"{action} helm at the original deck position: foot drift {Vector3.Distance(CrewOnShip, foot):F3} m, eye drift {Vector3.Distance(eyeOnDeck, eye):F3} m");
+        }
+
+        IEnumerator ObserveSailDelay(double issued, int before, int after, Transform[] settledSails, Vector3 anchorPosition)
+        {
+            if (Crew.IsAtHelm)
+            {
+                yield return new WaitForEndOfFrame();
+                CheckHelmSailHint(before, after);
+            }
+            float display = .12f + .44f * before;
+            bool unchanged = true;
+            while (Ship.SailStep == before && Time.timeAsDouble - issued < 1.15)
+            {
+                unchanged &= Ship.Anchored == (before == 0);
+                if (settledSails != null)
+                    unchanged &= settledSails.All(sail => Mathf.Abs(sail.localScale.y - display) < .025f);
+                if (before == 0)
+                    unchanged &= Ship.Speed < .03f && HorizontalTravel(anchorPosition, Ship.transform.position) < .12f;
+                yield return null;
+            }
+            double elapsed = Time.timeAsDouble - issued;
+            Require(unchanged && elapsed >= .995 && elapsed <= 1.08 && Ship.SailStep == after && Ship.Anchored == (after == 0),
+                $"sail {before}->{after} applied {elapsed:F3} game seconds from the key press; prior sail, anchor and motion held={unchanged}");
         }
 
         void CheckHelmSailState(int step, string action)
@@ -178,13 +292,20 @@ namespace Galleon
                 $"imported sails reached drop {drop:F2}: {string.Join(", ", sails.Select(sail => sail.name + "=" + sail.localScale.y.ToString("F2")))}");
         }
 
-        void CheckHelmSailHint(int step)
+        void CheckHelmSailHint(int applied, int? ordered = null)
         {
-            const string hint = "A/D 转舵   W 加速   S 减速（停船）   E 离开";
+            int requested = ordered ?? applied;
+            string hint = requested switch
+            {
+                0 => "A/D 转舵   W 加速   E 离开",
+                1 => "A/D 转舵   W 加速   S 减速（停船）   E 离开",
+                2 => "A/D 转舵   S 减速   E 离开",
+                _ => throw new ArgumentOutOfRangeException(nameof(ordered))
+            };
             var readout = game.transform.Find("航海界面/航行界面/操作提示/当前操作").GetComponent<TMP_Text>();
-            Require(Ship.SailStep == step && Crew.IsAtHelm && readout.isActiveAndEnabled &&
+            Require(Ship.SailStep == applied && Ship.OrderedSailStep == requested && Crew.IsAtHelm && readout.isActiveAndEnabled &&
                 readout.GetParsedText() == hint && readout.preferredWidth <= readout.rectTransform.rect.width,
-                $"fixed wheel prompt at sail step {step}: {readout.text}");
+                $"wheel HUD: sail applied={Ship.SailStep}/{applied}, ordered={Ship.OrderedSailStep}/{requested}, visible='{readout.GetParsedText()}'");
         }
     }
 }

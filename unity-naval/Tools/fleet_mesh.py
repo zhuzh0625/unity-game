@@ -5,6 +5,7 @@ import struct
 from collections import defaultdict
 from pathlib import Path
 
+import bmesh
 import bpy
 import numpy as np
 
@@ -160,6 +161,43 @@ def _paint(material):
     return (*np.rint(srgb * 255).astype(int), kind)
 
 
+def _join_wheel_grips(mesh):
+    """Join the two turned wooden sections of each grip on the evaluated mesh."""
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(mesh)
+        caps = defaultdict(list)
+        for face in bm.faces:
+            if len(face.verts) == 12:
+                # Diagonal grips have separate copies of a few ring vertices
+                # that differ by a micrometre in the authored Blender meshes.
+                ring = tuple(sorted(tuple(round(c, 4) for c in v.co) for v in face.verts))
+                caps[ring].append(face)
+        seams = [face for pair in caps.values() if len(pair) == 2 for face in pair]
+        if not seams:
+            return
+        seam_verts = {v for face in seams for v in face.verts}
+        pending = [other for face in seams for edge in face.edges
+                   for other in edge.link_faces if len(other.verts) == 4]
+        bmesh.ops.delete(bm, geom=seams, context="FACES")
+        bmesh.ops.remove_doubles(bm, verts=sorted(seam_verts, key=lambda v: v.index), dist=.00001)
+        # Each joined grip is now a closed shell. Limit winding correction to
+        # these shells so the original rim, hub and spokes retain their normals.
+        shells = set()
+        while pending:
+            face = pending.pop()
+            if face in shells:
+                continue
+            shells.add(face)
+            pending.extend(other for edge in face.edges for other in edge.link_faces if other not in shells)
+        bm.faces.index_update()
+        bmesh.ops.recalc_face_normals(bm, faces=sorted(shells, key=lambda face: face.index))
+        bm.to_mesh(mesh)
+        mesh.update()
+    finally:
+        bm.free()
+
+
 class ShipMesh:
     def __init__(self, offset=(0, 0, 0)):
         self.offset = np.asarray(offset)
@@ -186,6 +224,8 @@ class ShipMesh:
         try:
             if not mesh or not mesh.polygons:
                 return
+            if group == "Wheel":
+                _join_wheel_grips(mesh)
             mesh.calc_loop_triangles()
             matrix = np.asarray(evaluated.matrix_world)
             linear = AXIS @ matrix[:3, :3]
